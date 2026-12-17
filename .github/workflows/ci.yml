@@ -1,0 +1,21 @@
+name: Microservice CI/DevSecOps
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+
+jobs:
+  ci:
+    uses: DEVSusana/devops-platform-config/.github/workflows/reusable-python-ci.yml@main
+    with:
+      service_name: diet-tracker-api
+      # Switch to 'arc-devops-lab' after running devops-platform-config/runners/install-arc.sh
+      runs_on: ubuntu-latest
+      push_image: true

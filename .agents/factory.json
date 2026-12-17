@@ -1,0 +1,15 @@
+{
+  "name": "diet-tracker-api",
+  "persona": "Senior Python FastAPI & DevSecOps Engineer",
+  "build_cmd": "docker build --target runtime -t diet-tracker-api:dev .",
+  "test_cmd": "docker build --target test -t diet-tracker-api:test .",
+  "worktree_base_branch": "main",
+  "default_rules": [],
+  "jit_rules": {},
+  "review_rules": [
+    "All persistence must go through the MealRepository Protocol via FastAPI Depends.",
+    "No inline scripts or event handlers in HTML; keep strict CSP compatibility.",
+    "Never hardcode API keys or secrets; inject via environment variables / Kubernetes Secrets.",
+    "Validate all file uploads (MIME allowlist and max size) and external inputs with Pydantic."
+  ]
+}
