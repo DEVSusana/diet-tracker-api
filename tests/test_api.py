@@ -1,4 +1,4 @@
-"""Unit and API tests for diet-tracker-api."""
+"""Unit and API tests for diet-tracker-api using FastAPI dependency injection."""
 
 from unittest.mock import AsyncMock, patch
 
@@ -6,37 +6,45 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.config import settings
-from app.database import init_db
+from app.database import SQLiteMealRepository, get_meal_repository
 from app.main import app
 from app.models import BarcodeProduct
 from app.services.gemini_nutrition import _build_analysis_response
 
 
 @pytest.fixture(autouse=True)
-def isolated_db(tmp_path):
-    """Use a fresh temporary SQLite database for every test."""
-    db_file = str(tmp_path / "test_diet.db")
-    settings.database_path = db_file
+def isolated_repository(tmp_path):
+    """Inject an isolated SQLiteMealRepository per test via FastAPI DI override."""
+    repo = SQLiteMealRepository(db_path=str(tmp_path / "test_diet.db"))
+    repo.init()
     settings.gemini_api_key = ""
-    init_db(db_file)
+    app.dependency_overrides[get_meal_repository] = lambda: repo
     yield
+    app.dependency_overrides.clear()
 
 
 client = TestClient(app)
 
 
-def test_health_endpoint():
+def test_health_endpoint_and_security_headers():
     response = client.get("/health")
     assert response.status_code == 200
-    body = response.json()
-    assert body["status"] == "ok"
-    assert body["service"] == "diet-tracker-api"
+    assert response.json()["status"] == "ok"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert "script-src 'self'" in response.headers["content-security-policy"]
 
 
-def test_pwa_served_at_root():
-    response = client.get("/")
-    assert response.status_code == 200
-    assert "Prediabetes" in response.text
+def test_pwa_shell_assets_served_cleanly():
+    html = client.get("/")
+    assert html.status_code == 200
+    assert "Prediabetes" in html.text
+    assert "/static/app.js" in html.text
+    assert "<script>" not in html.text
+
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.headers["service-worker-allowed"] == "/"
 
 
 def test_log_meal_and_daily_summary_traffic_light():

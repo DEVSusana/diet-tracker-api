@@ -442,3 +442,14 @@ html, body {
 .details-summary:hover {
   color: var(--accent);
 }
+
+.mt-0 { margin-top: 0; }
+.mt-md { margin-top: 0.9rem; }
+.mb-xs { margin-bottom: 0.5rem; }
+.mb-sm { margin-bottom: 0.7rem; }
+.pointer { cursor: pointer; }
+.manual-form {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
