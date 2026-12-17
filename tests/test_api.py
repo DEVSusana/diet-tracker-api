@@ -9,6 +9,7 @@ from app.config import settings
 from app.database import init_db
 from app.main import app
 from app.models import BarcodeProduct
+from app.services.gemini_nutrition import _build_analysis_response
 
 
 @pytest.fixture(autouse=True)
@@ -16,6 +17,7 @@ def isolated_db(tmp_path):
     """Use a fresh temporary SQLite database for every test."""
     db_file = str(tmp_path / "test_diet.db")
     settings.database_path = db_file
+    settings.gemini_api_key = ""
     init_db(db_file)
     yield
 
@@ -38,7 +40,6 @@ def test_pwa_served_at_root():
 
 
 def test_log_meal_and_daily_summary_traffic_light():
-    # Low-carb meal -> green
     resp = client.post(
         "/api/v1/meals",
         json={
@@ -64,19 +65,53 @@ def test_log_meal_and_daily_summary_traffic_light():
     assert summary["traffic_light"] == "green"
 
 
-def test_high_carb_meal_triggers_red_alert():
+def test_analyze_text_triggers_glucose_spike_alert_for_pan_cristal():
+    gemini_mock_json = {
+        "dish_name": "Bocadillo de jamón serrano con pan cristal",
+        "grams": 150,
+        "carbs_g": 44.0,
+        "fiber_g": 2.0,
+        "protein_g": 19.0,
+        "fat_g": 7.5,
+        "calories": 320,
+        "glycemic_index": 75,
+        "advice": "El pan cristal es harina refinada de absorción rápida; caminar 15 min ayuda a frenar el pico.",
+        "ingredients": [
+            {"name": "Pan cristal", "grams": 90, "carbs_g": 43.5, "fiber_g": 2.0, "glycemic_index": 75},
+            {"name": "Jamón serrano", "grams": 60, "carbs_g": 0.5, "fiber_g": 0.0, "glycemic_index": 0},
+        ],
+    }
+    expected = _build_analysis_response(gemini_mock_json, remaining_daily_carbs_g=130.0, source="ai_text")
+
+    with patch("app.main.analyze_meal_text", new=AsyncMock(return_value=expected)):
+        resp = client.post(
+            "/api/v1/meals/analyze",
+            json={"description": "me he comido un bocadillo de jamón con pan cristal"},
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["traffic_light"] == "red"
+    assert body["spike_risk"] == "high"
+    assert "pico de azúcar" in body["alert_message"]
+    assert len(body["ingredients"]) == 2
+
+
+def test_analyze_text_returns_503_when_api_key_missing():
     resp = client.post(
-        "/api/v1/meals",
-        json={
-            "name": "Arroz blanco grande",
-            "grams": 300,
-            "carbs_g": 85.0,
-            "fiber_g": 1.0,
-            "glycemic_index": 73,
-        },
+        "/api/v1/meals/analyze",
+        json={"description": "un café con leche y tostada integral"},
     )
-    assert resp.status_code == 201
-    assert resp.json()["traffic_light"] == "red"
+    assert resp.status_code == 503
+    assert "GEMINI_API_KEY" in resp.json()["detail"]
+
+
+def test_analyze_photo_rejects_non_image_mime_type():
+    resp = client.post(
+        "/api/v1/meals/analyze-photo",
+        files={"photo": ("malware.txt", b"not an image", "text/plain")},
+    )
+    assert resp.status_code == 400
 
 
 def test_barcode_validation_rejects_non_numeric():

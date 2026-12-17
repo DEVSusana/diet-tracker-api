@@ -1,4 +1,4 @@
-"""Pydantic domain models for meals, daily summaries, and barcode lookups."""
+"""Pydantic domain models for meals, AI analysis, daily summaries, and barcode lookups."""
 
 from datetime import date, datetime
 from typing import Literal, Optional
@@ -6,6 +6,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 TrafficLight = Literal["green", "yellow", "red"]
+SpikeRisk = Literal["low", "moderate", "high"]
 
 
 class MealCreate(BaseModel):
@@ -32,6 +33,43 @@ class MealResponse(MealCreate):
     glycemic_load: float
     traffic_light: TrafficLight
     created_at: datetime
+
+
+class IngredientBreakdown(BaseModel):
+    """Estimated nutritional breakdown for a single ingredient in a dish."""
+
+    name: str
+    grams: float = Field(..., ge=0, le=5000)
+    carbs_g: float = Field(..., ge=0, le=500)
+    fiber_g: float = Field(default=0.0, ge=0, le=200)
+    glycemic_index: float = Field(default=50.0, ge=0, le=100)
+
+
+class MealAnalyzeRequest(BaseModel):
+    """Natural-language meal description sent by the user."""
+
+    description: str = Field(..., min_length=2, max_length=400)
+
+
+class MealAnalysisResponse(BaseModel):
+    """AI nutrition estimation combined with deterministic prediabetes spike alerts."""
+
+    dish_name: str
+    grams: float
+    carbs_g: float
+    fiber_g: float
+    protein_g: float
+    fat_g: float
+    calories: float
+    glycemic_index: float
+    net_carbs_g: float
+    glycemic_load: float
+    traffic_light: TrafficLight
+    spike_risk: SpikeRisk
+    alert_message: str
+    advice: str
+    ingredients: list[IngredientBreakdown] = Field(default_factory=list)
+    source: Literal["ai_text", "ai_photo"] = "ai_text"
 
 
 class DailySummary(BaseModel):

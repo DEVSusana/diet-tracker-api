@@ -364,3 +364,81 @@ html, body {
   align-items: center;
   gap: 0.5rem;
 }
+
+/* Natural-language input & AI spike alert panel */
+.textarea {
+  resize: vertical;
+  min-height: 64px;
+  line-height: 1.45;
+}
+
+.action-row {
+  display: flex;
+  gap: 0.6rem;
+  margin-top: 0.7rem;
+}
+
+.analysis-panel {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.analysis-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.8rem 0 0.35rem;
+}
+
+.alert-banner {
+  border-radius: 8px;
+  padding: 0.8rem 0.9rem;
+  border-left: 3px solid transparent;
+}
+
+.alert-green { background: var(--status-green-bg); border-left-color: var(--status-green); }
+.alert-yellow { background: var(--status-yellow-bg); border-left-color: var(--status-yellow); }
+.alert-red { background: var(--status-red-bg); border-left-color: var(--status-red); }
+
+.alert-title {
+  font-weight: 600;
+  font-size: 0.88rem;
+  color: var(--text-primary);
+}
+
+.alert-advice {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  margin-top: 0.3rem;
+  line-height: 1.4;
+}
+
+.ingredients-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.ingredient-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.82rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.details-summary {
+  cursor: pointer;
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.details-summary:hover {
+  color: var(--accent);
+}
