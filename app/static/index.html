@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Diet Tracker · Prediabetes</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --green: #10b981; --yellow: #f59e0b; --red: #ef4444; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 1rem; max-width: 640px; margin-inline: auto; }
+    h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+    .card { background: var(--card); border-radius: 12px; padding: 1rem; margin-bottom: 1rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.7rem; border-radius: 999px; font-weight: 700; font-size: 0.85rem; text-transform: uppercase; }
+    .green { background: var(--green); color: #052e16; }
+    .yellow { background: var(--yellow); color: #451a03; }
+    .red { background: var(--red); color: #fff; }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.6rem; margin-top: 0.75rem; }
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 0.2rem; }
+    input, button { width: 100%; padding: 0.6rem; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: var(--text); }
+    button { background: var(--green); color: #052e16; font-weight: 700; border: none; cursor: pointer; margin-top: 0.6rem; }
+    .meal-row { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #334155; padding: 0.6rem 0; }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>Control Diario · Prediabetes</h1>
+
+  <section class="card" id="summary-card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <strong>Estado de hoy</strong>
+      <span id="daily-light" class="badge green">verde</span>
+    </div>
+    <p id="daily-stats" class="muted">Cargando...</p>
+  </section>
+
+  <section class="card">
+    <strong>Buscar por código de barras (Open Food Facts)</strong>
+    <div style="display:flex; gap:0.5rem; margin-top:0.5rem;">
+      <input id="barcode" placeholder="Ej: 8410076472106" inputmode="numeric" />
+      <button type="button" style="width:auto; margin:0; padding-inline:1rem;" onclick="lookupBarcode()">Buscar</button>
+    </div>
+    <p id="barcode-msg" class="muted"></p>
+  </section>
+
+  <section class="card">
+    <strong>Registrar comida</strong>
+    <form id="meal-form">
+      <div class="grid">
+        <div style="grid-column: span 2;">
+          <label for="name">Alimento / Plato</label>
+          <input id="name" required placeholder="Ej: Lentejas con verduras" />
+        </div>
+        <div><label for="grams">Gramos</label><input id="grams" type="number" step="0.1" value="100" required /></div>
+        <div><label for="carbs_g">Carbohidratos (g)</label><input id="carbs_g" type="number" step="0.1" required /></div>
+        <div><label for="fiber_g">Fibra (g)</label><input id="fiber_g" type="number" step="0.1" value="0" /></div>
+        <div><label for="glycemic_index">Índice glucémico</label><input id="glycemic_index" type="number" step="1" value="50" /></div>
+      </div>
+      <button type="submit">Guardar comida</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <strong>Comidas de hoy</strong>
+    <div id="meals-list" class="muted" style="margin-top:0.5rem;">Sin registros todavía.</div>
+  </section>
+
+  <script>
+    const LABELS = { green: 'En objetivo', yellow: 'Cerca del límite', red: 'Límite superado' };
+
+    async function refresh() {
+      const [sumRes, mealsRes] = await Promise.all([fetch('/api/v1/summary'), fetch('/api/v1/meals')]);
+      const sum = await sumRes.json();
+      const meals = await mealsRes.json();
+
+      const badge = document.getElementById('daily-light');
+      badge.className = 'badge ' + sum.traffic_light;
+      badge.textContent = LABELS[sum.traffic_light] || sum.traffic_light;
+      document.getElementById('daily-stats').textContent =
+        `Carbs netos: ${sum.total_net_carbs_g} / ${sum.daily_carb_limit_g} g · Carga glucémica: ${sum.total_glycemic_load} / ${sum.daily_glycemic_load_limit} · Restantes: ${sum.remaining_carbs_g} g`;
+
+      const list = document.getElementById('meals-list');
+      list.innerHTML = meals.length
+        ? meals.map(m => `<div class="meal-row"><div><strong>${m.name}</strong><div class="muted">${m.grams}g · Netos: ${m.net_carbs_g}g · CG: ${m.glycemic_load}</div></div><span class="badge ${m.traffic_light}">${m.traffic_light}</span></div>`).join('')
+        : 'Sin registros todavía.';
+    }
+
+    async function lookupBarcode() {
+      const code = document.getElementById('barcode').value.trim();
+      const msg = document.getElementById('barcode-msg');
+      if (!code) return;
+      msg.textContent = 'Consultando Open Food Facts...';
+      const res = await fetch(`/api/v1/barcode/${encodeURIComponent(code)}`);
+      if (!res.ok) { msg.textContent = 'Producto no encontrado.'; return; }
+      const p = await res.json();
+      document.getElementById('name').value = p.product_name;
+      document.getElementById('grams').value = 100;
+      document.getElementById('carbs_g').value = p.carbs_per_100g;
+      document.getElementById('fiber_g').value = p.fiber_per_100g;
+      msg.textContent = `Cargado (por 100g): ${p.product_name}`;
+    }
+
+    document.getElementById('meal-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await fetch('/api/v1/meals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: document.getElementById('name').value,
+          grams: parseFloat(document.getElementById('grams').value),
+          carbs_g: parseFloat(document.getElementById('carbs_g').value),
+          fiber_g: parseFloat(document.getElementById('fiber_g').value || 0),
+          glycemic_index: parseFloat(document.getElementById('glycemic_index').value || 50)
+        })
+      });
+      e.target.reset();
+      document.getElementById('grams').value = 100;
+      document.getElementById('fiber_g').value = 0;
+      document.getElementById('glycemic_index').value = 50;
+      refresh();
+    });
+
+    refresh();
+  </script>
+</body>
+</html>
