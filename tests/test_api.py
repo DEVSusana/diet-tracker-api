@@ -221,3 +221,34 @@ def test_openapi_docs_protected_when_pin_enabled():
     assert client.post("/api/v1/auth/login", json={"pin": "482910"}).status_code == 200
     assert client.get("/docs").status_code == 200
     assert client.get("/openapi.json").status_code == 200
+
+
+def test_gemini_fallback_recovers_from_503_on_primary_model():
+    import asyncio
+    import httpx
+    from app.services.gemini_nutrition import _call_gemini
+
+    settings.gemini_api_key = "test-key"
+    settings.gemini_model = "gemini-primary-test"
+    settings.gemini_fallback_models = "gemini-backup-test"
+
+    called_urls: list[str] = []
+
+    async def fake_post(self, url, **kwargs):
+        called_urls.append(url)
+        req = httpx.Request("POST", url)
+        if "gemini-primary-test" in url:
+            return httpx.Response(503, request=req)
+        return httpx.Response(
+            200,
+            request=req,
+            json={"candidates": [{"content": {"parts": [{"text": '{"dish_name":"Test"}'}]}}]},
+        )
+
+    with patch.object(httpx.AsyncClient, "post", new=fake_post):
+        result = asyncio.run(_call_gemini([{"text": "dos churros"}]))
+
+    assert result["dish_name"] == "Test"
+    assert len(called_urls) == 2
+    assert "gemini-primary-test" in called_urls[0]
+    assert "gemini-backup-test" in called_urls[1]

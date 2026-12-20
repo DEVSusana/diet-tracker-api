@@ -1,5 +1,6 @@
 """Gemini API client for natural-language and photo meal nutrition estimation."""
 
+import asyncio
 import base64
 import json
 from typing import Any
@@ -66,13 +67,25 @@ def _clamp(value: Any, low: float, high: float, default: float = 0.0) -> float:
     return round(max(low, min(high, num)), 1)
 
 
+RETRYABLE_STATUS_CODES = {404, 429, 500, 502, 503, 504}
+
+
+def _candidate_models() -> list[str]:
+    raw = [settings.gemini_model] + settings.gemini_fallback_models.split(",")
+    models: list[str] = []
+    for item in raw:
+        name = item.strip()
+        if name and name not in models:
+            models.append(name)
+    return models
+
+
 async def _call_gemini(parts: list[dict[str, Any]]) -> dict[str, Any]:
     if not settings.gemini_api_key.strip():
         raise GeminiNotConfiguredError(
             "GEMINI_API_KEY no está configurada. Añádela como Kubernetes Secret o en .env."
         )
 
-    url = GEMINI_ENDPOINT.format(model=settings.gemini_model)
     body = {
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": [{"role": "user", "parts": parts}],
@@ -86,10 +99,33 @@ async def _call_gemini(parts: list[dict[str, Any]]) -> dict[str, Any]:
         "x-goog-api-key": settings.gemini_api_key.strip(),
     }
 
+    last_error: Exception | None = None
+    models = _candidate_models()
     async with httpx.AsyncClient(timeout=25.0) as client:
-        response = await client.post(url, headers=headers, json=body)
-        response.raise_for_status()
-        return _parse_gemini_json(response.json())
+        for idx, model in enumerate(models):
+            url = GEMINI_ENDPOINT.format(model=model)
+            try:
+                response = await client.post(url, headers=headers, json=body)
+                if response.status_code in RETRYABLE_STATUS_CODES and idx < len(models) - 1:
+                    last_error = httpx.HTTPStatusError(
+                        f"Gemini {model} returned {response.status_code}",
+                        request=response.request,
+                        response=response,
+                    )
+                    if response.status_code in {429, 503}:
+                        await asyncio.sleep(0.5)
+                    continue
+                response.raise_for_status()
+                return _parse_gemini_json(response.json())
+            except httpx.HTTPError as exc:
+                last_error = exc
+                if idx < len(models) - 1:
+                    continue
+                raise
+
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("No Gemini models configured")
 
 
 def _build_analysis_response(
