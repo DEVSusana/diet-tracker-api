@@ -111,7 +111,10 @@ if STATIC_DIR.exists():
 @app.get("/", include_in_schema=False)
 def serve_pwa() -> FileResponse:
     """Serve the lightweight mobile PWA."""
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(
+        STATIC_DIR / "index.html",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/sw.js", include_in_schema=False)
@@ -120,7 +123,10 @@ def serve_service_worker() -> FileResponse:
     return FileResponse(
         STATIC_DIR / "sw.js",
         media_type="application/javascript",
-        headers={"Service-Worker-Allowed": "/"},
+        headers={
+            "Service-Worker-Allowed": "/",
+            "Cache-Control": "no-cache",
+        },
     )
 
 
