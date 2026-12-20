@@ -14,9 +14,11 @@ from pydantic import BaseModel, Field
 from app.auth import (
     SESSION_COOKIE_NAME,
     build_session_token,
+    get_client_ip,
     is_https_request,
     is_pin_required,
     is_request_authenticated,
+    login_rate_limiter,
     verify_pin,
 )
 from app.config import settings
@@ -73,6 +75,7 @@ AUTH_PUBLIC_PATHS = {
     "/api/v1/auth/login",
     "/api/v1/auth/logout",
 }
+PROTECTED_DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
 
 
 class PinLoginRequest(BaseModel):
@@ -83,16 +86,15 @@ class PinLoginRequest(BaseModel):
 
 @app.middleware("http")
 async def add_security_headers_and_auth(request: Request, call_next) -> Response:
-    """Enforce optional PIN auth on /api/v1/* and attach OWASP security headers."""
+    """Enforce optional PIN auth on /api/v1/* and OpenAPI docs, and attach OWASP headers."""
     path = request.url.path
-    if path.startswith("/api/v1/") and path not in AUTH_PUBLIC_PATHS:
-        if not is_request_authenticated(request):
-            response: Response = JSONResponse(
-                status_code=401,
-                content={"detail": "PIN de acceso requerido."},
-            )
-        else:
-            response = await call_next(request)
+    is_protected_api = path.startswith("/api/v1/") and path not in AUTH_PUBLIC_PATHS
+    is_protected_docs = path in PROTECTED_DOC_PATHS
+    if (is_protected_api or is_protected_docs) and not is_request_authenticated(request):
+        response: Response = JSONResponse(
+            status_code=401,
+            content={"detail": "PIN de acceso requerido."},
+        )
     else:
         response = await call_next(request)
 
@@ -157,12 +159,24 @@ def auth_status(request: Request) -> dict[str, bool]:
 
 @app.post("/api/v1/auth/login", tags=["auth"])
 def auth_login(payload: PinLoginRequest, request: Request, response: Response) -> dict[str, bool]:
-    """Validate personal PIN and set an HttpOnly session cookie."""
+    """Validate personal PIN with brute-force rate limiting and set an HttpOnly cookie."""
     if not is_pin_required():
         return {"authenticated": True}
+
+    client_ip = get_client_ip(request)
+    retry_after = login_rate_limiter.retry_after_seconds(client_ip)
+    if retry_after > 0:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Demasiados intentos fallidos. Espera {retry_after}s.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     if not verify_pin(payload.pin):
+        login_rate_limiter.record_failure(client_ip)
         raise HTTPException(status_code=401, detail="PIN incorrecto.")
 
+    login_rate_limiter.reset(client_ip)
     token = build_session_token(settings.app_access_pin.strip())
     response.set_cookie(
         key=SESSION_COOKIE_NAME,

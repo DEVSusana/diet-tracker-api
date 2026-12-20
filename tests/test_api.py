@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 import pytest
 
-from app.auth import SESSION_COOKIE_NAME
+from app.auth import LOGIN_MAX_ATTEMPTS, SESSION_COOKIE_NAME, login_rate_limiter
 from app.config import settings
 from app.database import PostgresMealRepository, SQLiteMealRepository, get_meal_repository
 from app.main import app
@@ -21,11 +21,13 @@ def isolated_repository(tmp_path):
     settings.gemini_api_key = ""
     settings.app_access_pin = ""
     settings.database_url = ""
+    login_rate_limiter.clear_all()
     client.cookies.clear()
     app.dependency_overrides[get_meal_repository] = lambda: repo
     yield
     settings.app_access_pin = ""
     settings.database_url = ""
+    login_rate_limiter.clear_all()
     client.cookies.clear()
     app.dependency_overrides.clear()
 
@@ -190,3 +192,27 @@ def test_repository_factory_selects_postgres_when_database_url_set():
 
     settings.database_url = ""
     assert isinstance(get_meal_repository(), SQLiteMealRepository)
+
+
+def test_login_rate_limit_blocks_pin_brute_force():
+    settings.app_access_pin = "482910"
+    headers = {"X-Forwarded-For": "203.0.113.42"}
+
+    for _ in range(LOGIN_MAX_ATTEMPTS):
+        resp = client.post("/api/v1/auth/login", json={"pin": "000000"}, headers=headers)
+        assert resp.status_code == 401
+
+    blocked = client.post("/api/v1/auth/login", json={"pin": "482910"}, headers=headers)
+    assert blocked.status_code == 429
+    assert int(blocked.headers["retry-after"]) > 0
+
+
+def test_openapi_docs_protected_when_pin_enabled():
+    settings.app_access_pin = "482910"
+
+    assert client.get("/docs").status_code == 401
+    assert client.get("/openapi.json").status_code == 401
+
+    assert client.post("/api/v1/auth/login", json={"pin": "482910"}).status_code == 200
+    assert client.get("/docs").status_code == 200
+    assert client.get("/openapi.json").status_code == 200
