@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.3.1" />
-  <script src="/static/app.js?v=0.3.1" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=0.5.0" />
+  <script src="/static/app.js?v=0.5.0" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -50,13 +50,16 @@
     <section class="card" aria-label="Resumen diario">
       <div class="card-header">
         <div>
-          <p class="section-label">Resumen de hoy</p>
-          <h2 class="card-title">Estado glucémico</h2>
+          <p class="section-label">Resumen diario</p>
+          <h2 class="card-title">Glucemia y dieta</h2>
         </div>
-        <span id="daily-light" class="status-pill status-green">
-          <span class="status-dot"></span>
-          <span id="daily-light-text">En objetivo</span>
-        </span>
+        <div class="header-controls">
+          <input id="target-date" class="date-input" type="date" aria-label="Fecha del resumen" />
+          <span id="daily-light" class="status-pill status-green">
+            <span class="status-dot"></span>
+            <span id="daily-light-text">En objetivo</span>
+          </span>
+        </div>
       </div>
 
       <div class="metrics-grid">
@@ -70,12 +73,36 @@
         </div>
         <div class="metric-box">
           <div id="metric-remaining" class="metric-value">130 g</div>
-          <div class="metric-caption">Margen restante</div>
+          <div class="metric-caption">Margen carbs</div>
         </div>
       </div>
 
       <div class="progress-track" aria-hidden="true">
         <div id="carb-progress" class="progress-fill"></div>
+      </div>
+
+      <p class="section-label mt-md">Calorías y macros</p>
+      <div class="macros-grid">
+        <div class="metric-box">
+          <div id="metric-calories" class="metric-value">0 / 1600</div>
+          <div id="metric-cal-remaining" class="metric-caption">kcal · quedan 1600</div>
+        </div>
+        <div class="metric-box">
+          <div id="metric-protein" class="metric-value">0 / 90 g</div>
+          <div class="metric-caption">Proteína</div>
+        </div>
+        <div class="metric-box">
+          <div id="metric-fat" class="metric-value">0 / 60 g</div>
+          <div class="metric-caption">Grasas</div>
+        </div>
+        <div class="metric-box">
+          <div id="metric-fiber" class="metric-value">0 / 25 g</div>
+          <div class="metric-caption">Fibra</div>
+        </div>
+      </div>
+
+      <div class="progress-track" aria-hidden="true">
+        <div id="cal-progress" class="progress-fill progress-cal"></div>
       </div>
     </section>
 
@@ -165,6 +192,18 @@
             <input id="fiber_g" class="input" type="number" step="0.1" value="0" />
           </div>
           <div>
+            <label class="field-label" for="calories">Calorías (kcal)</label>
+            <input id="calories" class="input" type="number" step="1" value="0" />
+          </div>
+          <div>
+            <label class="field-label" for="protein_g">Proteína (g)</label>
+            <input id="protein_g" class="input" type="number" step="0.1" value="0" />
+          </div>
+          <div>
+            <label class="field-label" for="fat_g">Grasas (g)</label>
+            <input id="fat_g" class="input" type="number" step="0.1" value="0" />
+          </div>
+          <div class="span-2">
             <label class="field-label" for="glycemic_index">Índice glucémico</label>
             <input id="glycemic_index" class="input" type="number" step="1" value="50" />
           </div>

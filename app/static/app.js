@@ -38,8 +38,24 @@
     $('pin-error').textContent = '';
   }
 
+  function todayIso() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function selectedDate() {
+    return $('target-date').value || todayIso();
+  }
+
   async function refresh() {
-    const [sumRes, mealsRes] = await Promise.all([fetch('/api/v1/summary'), fetch('/api/v1/meals')]);
+    const target = encodeURIComponent(selectedDate());
+    const [sumRes, mealsRes] = await Promise.all([
+      fetch(`/api/v1/summary?target_date=${target}`),
+      fetch(`/api/v1/meals?target_date=${target}`),
+    ]);
     if (sumRes.status === 401 || mealsRes.status === 401) {
       showPinGate('Introduce tu PIN para acceder.');
       return;
@@ -63,9 +79,23 @@
     bar.style.width = `${pct}%`;
     bar.style.backgroundColor = COLORS[sum.traffic_light] || COLORS.green;
 
+    $('metric-calories').textContent = `${Math.round(sum.total_calories)} / ${Math.round(sum.daily_calorie_limit)}`;
+    const calRem = Math.round(sum.remaining_calories);
+    $('metric-cal-remaining').textContent =
+      calRem >= 0 ? `kcal · quedan ${calRem}` : `kcal · +${Math.abs(calRem)} sobre límite`;
+    $('metric-protein').textContent = `${sum.total_protein_g} / ${sum.daily_protein_goal_g} g`;
+    $('metric-fat').textContent = `${sum.total_fat_g} / ${sum.daily_fat_limit_g} g`;
+    $('metric-fiber').textContent = `${sum.total_fiber_g} / ${sum.daily_fiber_goal_g} g`;
+
+    const calPct = Math.min(100, Math.max(0, (sum.total_calories / sum.daily_calorie_limit) * 100));
+    const calBar = $('cal-progress');
+    calBar.style.width = `${calPct}%`;
+    calBar.style.backgroundColor =
+      calRem < 0 ? COLORS.red : calPct >= 85 ? COLORS.yellow : 'var(--accent)';
+
     const list = $('meals-list');
     if (!meals.length) {
-      list.innerHTML = '<p class="helper-text">Sin registros todavía.</p>';
+      list.innerHTML = '<p class="helper-text">Sin registros en esta fecha.</p>';
       return;
     }
 
@@ -73,7 +103,8 @@
       <div class="meal-item">
         <div>
           <div class="meal-name">${escapeHtml(m.name)}</div>
-          <div class="meal-meta">${m.grams} g · Netos ${m.net_carbs_g} g · IG ${m.glycemic_index} · CG ${m.glycemic_load}</div>
+          <div class="meal-meta">${m.grams} g · ${Math.round(m.calories)} kcal · Netos ${m.net_carbs_g} g · IG ${m.glycemic_index} · CG ${m.glycemic_load}</div>
+          <div class="meal-meta">Prot ${m.protein_g} g · Grasas ${m.fat_g} g · Fibra ${m.fiber_g} g</div>
         </div>
         <div class="meal-actions">
           <span class="status-pill status-${m.traffic_light}"><span class="status-dot"></span>${m.traffic_light}</span>
@@ -98,7 +129,7 @@
     pill.innerHTML = `<span class="status-dot"></span>IG ${data.glycemic_index} · CG ${data.glycemic_load}`;
 
     $('analysis-macros').textContent =
-      `${data.grams} g · Carbs ${data.carbs_g} g (netos ${data.net_carbs_g} g) · Fibra ${data.fiber_g} g · Prot ${data.protein_g} g · ${data.calories} kcal`;
+      `${data.grams} g · ${Math.round(data.calories)} kcal · Carbs ${data.carbs_g} g (netos ${data.net_carbs_g} g) · Fibra ${data.fiber_g} g · Prot ${data.protein_g} g · Grasas ${data.fat_g} g`;
 
     $('analysis-ingredients').innerHTML = (data.ingredients || []).map((i) =>
       `<div class="ingredient-row"><span>${escapeHtml(i.name)} (${i.grams} g)</span><span class="meal-meta">Carbs ${i.carbs_g} g · IG ${i.glycemic_index}</span></div>`
@@ -164,6 +195,7 @@
         calories: lastAnalysis.calories,
         glycemic_index: lastAnalysis.glycemic_index,
         source: lastAnalysis.source,
+        eaten_date: selectedDate(),
       }),
     });
     $('meal-description').value = '';
@@ -178,6 +210,9 @@
     $('grams').value = lastAnalysis.grams;
     $('carbs_g').value = lastAnalysis.carbs_g;
     $('fiber_g').value = lastAnalysis.fiber_g;
+    $('calories').value = lastAnalysis.calories;
+    $('protein_g').value = lastAnalysis.protein_g;
+    $('fat_g').value = lastAnalysis.fat_g;
     $('glycemic_index').value = lastAnalysis.glycemic_index;
     const details = $('manual-details');
     details.open = true;
@@ -199,6 +234,9 @@
     $('grams').value = 100;
     $('carbs_g').value = p.carbs_per_100g;
     $('fiber_g').value = p.fiber_per_100g;
+    $('calories').value = p.calories_per_100g;
+    $('protein_g').value = p.protein_per_100g;
+    $('fat_g').value = p.fat_per_100g;
     msg.textContent = `Cargado (por 100 g): ${p.product_name}`;
   }
 
@@ -212,12 +250,19 @@
         grams: parseFloat($('grams').value),
         carbs_g: parseFloat($('carbs_g').value),
         fiber_g: parseFloat($('fiber_g').value || 0),
+        calories: parseFloat($('calories').value || 0),
+        protein_g: parseFloat($('protein_g').value || 0),
+        fat_g: parseFloat($('fat_g').value || 0),
         glycemic_index: parseFloat($('glycemic_index').value || 50),
+        eaten_date: selectedDate(),
       }),
     });
     event.target.reset();
     $('grams').value = 100;
     $('fiber_g').value = 0;
+    $('calories').value = 0;
+    $('protein_g').value = 0;
+    $('fat_g').value = 0;
     $('glycemic_index').value = 50;
     refresh();
   }
@@ -250,8 +295,10 @@
 
   async function init() {
     applyTheme(localStorage.getItem(THEME_KEY) || 'light');
+    $('target-date').value = todayIso();
 
     $('theme-toggle').addEventListener('click', toggleTheme);
+    $('target-date').addEventListener('change', refresh);
     $('pin-form').addEventListener('submit', handlePinSubmit);
     $('analyze-btn').addEventListener('click', analyzeText);
     $('photo-input').addEventListener('change', analyzePhoto);

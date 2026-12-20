@@ -79,6 +79,11 @@ def test_log_meal_and_daily_summary_traffic_light():
     summary = client.get("/api/v1/summary").json()
     assert summary["meal_count"] == 1
     assert summary["total_net_carbs_g"] == 8.0
+    assert summary["total_calories"] == 310.0
+    assert summary["total_protein_g"] == 28.0
+    assert summary["total_fat_g"] == 14.0
+    assert summary["total_fiber_g"] == 4.0
+    assert summary["remaining_calories"] == settings.daily_calorie_limit - 310.0
     assert summary["traffic_light"] == "green"
 
 

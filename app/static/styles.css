@@ -452,6 +452,40 @@ html, body {
 .mb-xs { margin-bottom: 0.5rem; }
 .mb-sm { margin-bottom: 0.7rem; }
 .pointer { cursor: pointer; }
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.date-input {
+  height: 30px;
+  padding: 0 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.macros-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.65rem;
+}
+
+@media (max-width: 600px) {
+  .macros-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.progress-cal {
+  background: var(--accent);
+}
+
 .pin-gate {
   max-width: 440px;
   padding-top: 3rem;

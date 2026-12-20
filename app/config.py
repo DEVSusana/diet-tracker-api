@@ -15,11 +15,15 @@ class Settings(BaseSettings):
     """Runtime settings for the prediabetes diet tracker API."""
 
     app_name: str = "diet-tracker-api"
-    app_version: str = "0.4.0"
+    app_version: str = "0.5.0"
     database_path: str = Field(default_factory=_default_sqlite_path)
     database_url: str = ""
     daily_carb_limit_g: float = 130.0
     daily_glycemic_load_limit: float = 80.0
+    daily_calorie_limit: float = 1600.0
+    daily_protein_goal_g: float = 90.0
+    daily_fat_limit_g: float = 60.0
+    daily_fiber_goal_g: float = 25.0
     meal_carb_limit_g: float = 45.0
     high_gi_threshold: float = 70.0
     openfoodfacts_user_agent: str = "DietTrackerApp/0.3 (personal-devops-lab)"

@@ -46,8 +46,11 @@ def _build_daily_summary(target_date: date, meals: list[MealResponse]) -> DailyS
     total_fiber = round(sum(m.fiber_g for m in meals), 1)
     total_net_carbs = round(sum(m.net_carbs_g for m in meals), 1)
     total_gl = round(sum(m.glycemic_load for m in meals), 1)
+    total_protein = round(sum(m.protein_g for m in meals), 1)
+    total_fat = round(sum(m.fat_g for m in meals), 1)
     total_calories = round(sum(m.calories for m in meals), 1)
     remaining = round(settings.daily_carb_limit_g - total_net_carbs, 1)
+    remaining_kcal = round(settings.daily_calorie_limit - total_calories, 1)
 
     carb_light = evaluate_traffic_light(total_net_carbs, settings.daily_carb_limit_g)
     gl_light = evaluate_traffic_light(total_gl, settings.daily_glycemic_load_limit)
@@ -61,10 +64,17 @@ def _build_daily_summary(target_date: date, meals: list[MealResponse]) -> DailyS
         total_fiber_g=total_fiber,
         total_net_carbs_g=total_net_carbs,
         total_glycemic_load=total_gl,
+        total_protein_g=total_protein,
+        total_fat_g=total_fat,
         total_calories=total_calories,
         daily_carb_limit_g=settings.daily_carb_limit_g,
         daily_glycemic_load_limit=settings.daily_glycemic_load_limit,
+        daily_calorie_limit=settings.daily_calorie_limit,
+        daily_protein_goal_g=settings.daily_protein_goal_g,
+        daily_fat_limit_g=settings.daily_fat_limit_g,
+        daily_fiber_goal_g=settings.daily_fiber_goal_g,
         remaining_carbs_g=remaining,
+        remaining_calories=remaining_kcal,
         traffic_light=overall,
     )
 

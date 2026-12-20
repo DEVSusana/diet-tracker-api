@@ -73,7 +73,7 @@ class MealAnalysisResponse(BaseModel):
 
 
 class DailySummary(BaseModel):
-    """Aggregated daily nutrition status against prediabetes thresholds."""
+    """Aggregated daily nutrition status against prediabetes and diet thresholds."""
 
     target_date: date
     meal_count: int
@@ -81,10 +81,17 @@ class DailySummary(BaseModel):
     total_fiber_g: float
     total_net_carbs_g: float
     total_glycemic_load: float
+    total_protein_g: float
+    total_fat_g: float
     total_calories: float
     daily_carb_limit_g: float
     daily_glycemic_load_limit: float
+    daily_calorie_limit: float
+    daily_protein_goal_g: float
+    daily_fat_limit_g: float
+    daily_fiber_goal_g: float
     remaining_carbs_g: float
+    remaining_calories: float
     traffic_light: TrafficLight
 
 
