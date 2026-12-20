@@ -6,10 +6,19 @@ from pathlib import Path
 import re
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import httpx
+from pydantic import BaseModel, Field
 
+from app.auth import (
+    SESSION_COOKIE_NAME,
+    build_session_token,
+    is_https_request,
+    is_pin_required,
+    is_request_authenticated,
+    verify_pin,
+)
 from app.config import settings
 from app.database import get_meal_repository
 from app.models import (
@@ -59,14 +68,38 @@ app = FastAPI(
 )
 
 
+AUTH_PUBLIC_PATHS = {
+    "/api/v1/auth/status",
+    "/api/v1/auth/login",
+    "/api/v1/auth/logout",
+}
+
+
+class PinLoginRequest(BaseModel):
+    """Payload for PIN unlock."""
+
+    pin: str = Field(..., min_length=1, max_length=64)
+
+
 @app.middleware("http")
-async def add_security_headers(request: Request, call_next) -> Response:
-    """Attach standard HTTP security headers (OWASP hardening)."""
-    response = await call_next(request)
+async def add_security_headers_and_auth(request: Request, call_next) -> Response:
+    """Enforce optional PIN auth on /api/v1/* and attach OWASP security headers."""
+    path = request.url.path
+    if path.startswith("/api/v1/") and path not in AUTH_PUBLIC_PATHS:
+        if not is_request_authenticated(request):
+            response: Response = JSONResponse(
+                status_code=401,
+                content={"detail": "PIN de acceso requerido."},
+            )
+        else:
+            response = await call_next(request)
+    else:
+        response = await call_next(request)
+
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    if not request.url.path.startswith(("/docs", "/redoc", "/openapi.json")):
+    if not path.startswith(("/docs", "/redoc", "/openapi.json")):
         response.headers["Content-Security-Policy"] = PWA_CSP
     return response
 
@@ -93,12 +126,55 @@ def serve_service_worker() -> FileResponse:
 
 @app.get("/health", tags=["ops"])
 def health_check() -> dict[str, str]:
-    """Liveness and readiness probe endpoint for Kubernetes."""
+    """Liveness and readiness probe endpoint for Kubernetes and cloud hosts."""
+    storage = (
+        "postgres"
+        if settings.database_url.strip().startswith(("postgres://", "postgresql://"))
+        else "sqlite"
+    )
     return {
         "status": "ok",
         "service": settings.app_name,
         "version": settings.app_version,
+        "storage": storage,
     }
+
+
+@app.get("/api/v1/auth/status", tags=["auth"])
+def auth_status(request: Request) -> dict[str, bool]:
+    """Tell the PWA whether PIN protection is enabled and if the session is unlocked."""
+    return {
+        "pin_required": is_pin_required(),
+        "authenticated": is_request_authenticated(request),
+    }
+
+
+@app.post("/api/v1/auth/login", tags=["auth"])
+def auth_login(payload: PinLoginRequest, request: Request, response: Response) -> dict[str, bool]:
+    """Validate personal PIN and set an HttpOnly session cookie."""
+    if not is_pin_required():
+        return {"authenticated": True}
+    if not verify_pin(payload.pin):
+        raise HTTPException(status_code=401, detail="PIN incorrecto.")
+
+    token = build_session_token(settings.app_access_pin.strip())
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=settings.session_cookie_max_age_days * 86400,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request),
+        path="/",
+    )
+    return {"authenticated": True}
+
+
+@app.post("/api/v1/auth/logout", tags=["auth"])
+def auth_logout(response: Response) -> dict[str, bool]:
+    """Clear the session cookie to lock the app."""
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"authenticated": False}
 
 
 @app.post("/api/v1/meals/analyze", response_model=MealAnalysisResponse, tags=["ai"])

@@ -24,8 +24,28 @@
     applyTheme(current === 'dark' ? 'light' : 'dark');
   }
 
+  function showPinGate(message = '') {
+    $('app-main').hidden = true;
+    $('pin-gate').hidden = false;
+    $('lock-btn').hidden = true;
+    $('pin-error').textContent = message;
+    $('pin-input').value = '';
+    $('pin-input').focus();
+  }
+
+  function showAppMain(pinRequired) {
+    $('pin-gate').hidden = true;
+    $('app-main').hidden = false;
+    $('lock-btn').hidden = !pinRequired;
+    $('pin-error').textContent = '';
+  }
+
   async function refresh() {
     const [sumRes, mealsRes] = await Promise.all([fetch('/api/v1/summary'), fetch('/api/v1/meals')]);
+    if (sumRes.status === 401 || mealsRes.status === 401) {
+      showPinGate('Sesión bloqueada. Introduce tu PIN.');
+      return;
+    }
     const sum = await sumRes.json();
     const meals = await mealsRes.json();
 
@@ -201,10 +221,43 @@
     refresh();
   }
 
-  function init() {
+  async function handlePinSubmit(event) {
+    event.preventDefault();
+    const pin = $('pin-input').value.trim();
+    const err = $('pin-error');
+    const btn = $('pin-submit');
+    if (!pin) return;
+    err.textContent = '';
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        err.textContent = data.detail || 'PIN incorrecto.';
+        return;
+      }
+      showAppMain(true);
+      await refresh();
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleLock() {
+    await fetch('/api/v1/auth/logout', { method: 'POST' });
+    showPinGate('');
+  }
+
+  async function init() {
     applyTheme(localStorage.getItem(THEME_KEY) || 'light');
 
     $('theme-toggle').addEventListener('click', toggleTheme);
+    $('lock-btn').addEventListener('click', handleLock);
+    $('pin-form').addEventListener('submit', handlePinSubmit);
     $('analyze-btn').addEventListener('click', analyzeText);
     $('photo-input').addEventListener('change', analyzePhoto);
     $('save-analyzed-btn').addEventListener('click', saveAnalyzedMeal);
@@ -223,6 +276,13 @@
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
 
+    const authRes = await fetch('/api/v1/auth/status');
+    const auth = await authRes.json();
+    if (auth.pin_required && !auth.authenticated) {
+      showPinGate('');
+      return;
+    }
+    showAppMain(auth.pin_required);
     refresh();
   }
 

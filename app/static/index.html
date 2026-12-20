@@ -19,11 +19,37 @@
         <h1 class="brand-title">Diet Tracker</h1>
         <p class="brand-sub">Control diario · Prediabetes</p>
       </div>
-      <button id="theme-toggle" class="theme-btn" type="button">Modo oscuro</button>
+      <div class="topbar-actions">
+        <button id="lock-btn" class="theme-btn" type="button" hidden>Bloquear</button>
+        <button id="theme-toggle" class="theme-btn" type="button">Modo oscuro</button>
+      </div>
     </div>
   </header>
 
-  <main class="container">
+  <section id="pin-gate" class="container pin-gate" aria-label="Acceso privado" hidden>
+    <div class="card pin-card">
+      <p class="section-label">Acceso privado</p>
+      <h2 class="card-title mb-xs">Introduce tu PIN personal</h2>
+      <p class="helper-text mt-0 mb-sm">
+        Protege tu historial de comidas y tu cuota de Gemini API.
+      </p>
+      <form id="pin-form">
+        <label class="field-label" for="pin-input">PIN</label>
+        <input
+          id="pin-input"
+          class="input"
+          type="password"
+          autocomplete="current-password"
+          placeholder="Tu PIN de acceso"
+          required
+        />
+        <p id="pin-error" class="helper-text error-text"></p>
+        <button id="pin-submit" type="submit" class="btn btn-primary">Desbloquear</button>
+      </form>
+    </div>
+  </section>
+
+  <main id="app-main" class="container">
     <section class="card" aria-label="Resumen diario">
       <div class="card-header">
         <div>

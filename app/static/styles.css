@@ -448,6 +448,26 @@ html, body {
 .mb-xs { margin-bottom: 0.5rem; }
 .mb-sm { margin-bottom: 0.7rem; }
 .pointer { cursor: pointer; }
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.pin-gate {
+  max-width: 440px;
+  padding-top: 3rem;
+}
+
+.pin-card {
+  padding: 1.5rem;
+}
+
+.error-text {
+  color: var(--status-red);
+  min-height: 1.1rem;
+}
+
 .manual-form {
   margin-top: 1rem;
   padding-top: 1rem;

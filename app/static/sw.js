@@ -1,5 +1,5 @@
 /* Lightweight Service Worker for PWA shell caching (network-first for API) */
-const CACHE_NAME = 'diet-tracker-shell-v1';
+const CACHE_NAME = 'diet-tracker-shell-v2';
 const SHELL_ASSETS = ['/', '/static/styles.css', '/static/app.js', '/static/manifest.json', '/static/icon.svg'];
 
 self.addEventListener('install', (event) => {

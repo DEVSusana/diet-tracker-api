@@ -5,8 +5,9 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 import pytest
 
+from app.auth import SESSION_COOKIE_NAME
 from app.config import settings
-from app.database import SQLiteMealRepository, get_meal_repository
+from app.database import PostgresMealRepository, SQLiteMealRepository, get_meal_repository
 from app.main import app
 from app.models import BarcodeProduct
 from app.services.gemini_nutrition import _build_analysis_response
@@ -18,8 +19,14 @@ def isolated_repository(tmp_path):
     repo = SQLiteMealRepository(db_path=str(tmp_path / "test_diet.db"))
     repo.init()
     settings.gemini_api_key = ""
+    settings.app_access_pin = ""
+    settings.database_url = ""
+    client.cookies.clear()
     app.dependency_overrides[get_meal_repository] = lambda: repo
     yield
+    settings.app_access_pin = ""
+    settings.database_url = ""
+    client.cookies.clear()
     app.dependency_overrides.clear()
 
 
@@ -142,3 +149,44 @@ def test_barcode_lookup_returns_normalized_product():
         resp = client.get("/api/v1/barcode/8410076472106")
     assert resp.status_code == 200
     assert resp.json()["product_name"] == "Lentejas cocidas"
+
+
+def test_pin_auth_blocks_api_until_valid_login_and_logout_relocks():
+    settings.app_access_pin = "482910"
+
+    assert client.get("/health").status_code == 200
+    status = client.get("/api/v1/auth/status")
+    assert status.status_code == 200
+    assert status.json() == {"pin_required": True, "authenticated": False}
+
+    assert client.get("/api/v1/summary").status_code == 401
+
+    bad_login = client.post("/api/v1/auth/login", json={"pin": "000000"})
+    assert bad_login.status_code == 401
+
+    good_login = client.post("/api/v1/auth/login", json={"pin": "482910"})
+    assert good_login.status_code == 200
+    assert good_login.json() == {"authenticated": True}
+    set_cookie = good_login.headers.get("set-cookie", "")
+    assert SESSION_COOKIE_NAME in set_cookie
+    assert "HttpOnly" in set_cookie
+    assert "482910" not in set_cookie
+
+    assert client.get("/api/v1/summary").status_code == 200
+
+    logout = client.post("/api/v1/auth/logout")
+    assert logout.status_code == 200
+    assert client.get("/api/v1/summary").status_code == 401
+
+
+def test_repository_factory_selects_postgres_when_database_url_set():
+    settings.database_url = "postgres://demo:demo@ep-test.aws.neon.tech/neondb?sslmode=require"
+    repo = get_meal_repository()
+    assert isinstance(repo, PostgresMealRepository)
+    assert repo._database_url.startswith("postgresql://")
+
+    health = client.get("/health").json()
+    assert health["storage"] == "postgres"
+
+    settings.database_url = ""
+    assert isinstance(get_meal_repository(), SQLiteMealRepository)
