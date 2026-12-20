@@ -48,6 +48,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html, body {
   margin: 0;
   background-color: var(--bg);
@@ -448,12 +452,6 @@ html, body {
 .mb-xs { margin-bottom: 0.5rem; }
 .mb-sm { margin-bottom: 0.7rem; }
 .pointer { cursor: pointer; }
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
 .pin-gate {
   max-width: 440px;
   padding-top: 3rem;

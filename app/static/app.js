@@ -27,23 +27,24 @@
   function showPinGate(message = '') {
     $('app-main').hidden = true;
     $('pin-gate').hidden = false;
-    $('lock-btn').hidden = true;
     $('pin-error').textContent = message;
     $('pin-input').value = '';
     $('pin-input').focus();
   }
 
-  function showAppMain(pinRequired) {
+  function showAppMain() {
     $('pin-gate').hidden = true;
     $('app-main').hidden = false;
-    $('lock-btn').hidden = !pinRequired;
     $('pin-error').textContent = '';
   }
 
   async function refresh() {
     const [sumRes, mealsRes] = await Promise.all([fetch('/api/v1/summary'), fetch('/api/v1/meals')]);
     if (sumRes.status === 401 || mealsRes.status === 401) {
-      showPinGate('Sesión bloqueada. Introduce tu PIN.');
+      showPinGate('Introduce tu PIN para acceder.');
+      return;
+    }
+    if (!sumRes.ok || !mealsRes.ok) {
       return;
     }
     const sum = await sumRes.json();
@@ -240,23 +241,17 @@
         err.textContent = data.detail || 'PIN incorrecto.';
         return;
       }
-      showAppMain(true);
+      showAppMain();
       await refresh();
     } finally {
       btn.disabled = false;
     }
   }
 
-  async function handleLock() {
-    await fetch('/api/v1/auth/logout', { method: 'POST' });
-    showPinGate('');
-  }
-
   async function init() {
     applyTheme(localStorage.getItem(THEME_KEY) || 'light');
 
     $('theme-toggle').addEventListener('click', toggleTheme);
-    $('lock-btn').addEventListener('click', handleLock);
     $('pin-form').addEventListener('submit', handlePinSubmit);
     $('analyze-btn').addEventListener('click', analyzeText);
     $('photo-input').addEventListener('change', analyzePhoto);
@@ -282,7 +277,7 @@
       showPinGate('');
       return;
     }
-    showAppMain(auth.pin_required);
+    showAppMain();
     refresh();
   }
 
