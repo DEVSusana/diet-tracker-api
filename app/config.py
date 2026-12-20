@@ -1,6 +1,14 @@
 """Application configuration loaded from environment variables."""
 
+from pathlib import Path
+import tempfile
+
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _default_sqlite_path() -> str:
+    return str(Path(tempfile.gettempdir()) / "diet_tracker.db")
 
 
 class Settings(BaseSettings):
@@ -8,7 +16,7 @@ class Settings(BaseSettings):
 
     app_name: str = "diet-tracker-api"
     app_version: str = "0.4.0"
-    database_path: str = "/tmp/diet_tracker.db"
+    database_path: str = Field(default_factory=_default_sqlite_path)
     database_url: str = ""
     daily_carb_limit_g: float = 130.0
     daily_glycemic_load_limit: float = 80.0
