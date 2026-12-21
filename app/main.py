@@ -41,6 +41,7 @@ from app.models import (
 from app.repositories import MealRepository
 from app.services.gemini_nutrition import (
     GeminiNotConfiguredError,
+    NotFoodInputError,
     analyze_meal_photo,
     analyze_meal_text,
     suggest_goals_from_profile,
@@ -319,6 +320,8 @@ async def analyze_meal_from_text(
         )
     except GeminiNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except NotFoodInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Error al analizar con Gemini: {exc}") from exc
 
@@ -355,6 +358,8 @@ async def analyze_meal_from_photo(
         )
     except GeminiNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except NotFoodInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Error al analizar la foto: {exc}") from exc
 

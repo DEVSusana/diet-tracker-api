@@ -361,3 +361,20 @@ def test_gemini_fallback_recovers_from_503_on_primary_model():
     assert len(called_urls) == 2
     assert "gemini-primary-test" in called_urls[0]
     assert "gemini-backup-test" in called_urls[1]
+
+
+def test_analyze_text_rejects_non_food_input_without_hallucinating():
+    non_food_payload = {
+        "is_food": False,
+        "message": "Esto no parece una comida. Caminar 10.000 pasos ayuda a la glucosa, pero no se registra como alimento.",
+    }
+    with patch(
+        "app.services.gemini_nutrition._call_gemini",
+        new=AsyncMock(return_value=non_food_payload),
+    ):
+        resp = client.post(
+            "/api/v1/meals/analyze",
+            json={"description": "he dado 10000 pasos afecta en algo?"},
+        )
+    assert resp.status_code == 400
+    assert "no parece una comida" in resp.json()["detail"].lower()
