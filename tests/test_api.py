@@ -53,7 +53,7 @@ def test_health_endpoint_and_security_headers():
 def test_pwa_shell_assets_served_cleanly():
     html = client.get("/")
     assert html.status_code == 200
-    assert "Prediabetes" in html.text
+    assert "Diet Tracker" in html.text
     assert "/static/app.js" in html.text
     assert "<script>" not in html.text
 
@@ -261,9 +261,10 @@ def test_multiuser_bola_isolation_and_personalized_goals():
     assert client.get("/api/v1/meals").json() == []
     assert client.delete(f"/api/v1/meals/{susana_meal_id}").status_code == 404
 
-    # Eliezer updates his own goals (via Gemini suggestion + PUT)
+    # Eliezer updates his own goals & health_profile (via Gemini suggestion + PUT)
     suggested = GoalSuggestResponse(
         goals=UserGoals(
+            health_profile="diabetes",
             daily_calorie_limit=2200.0,
             daily_protein_goal_g=150.0,
             daily_fat_limit_g=75.0,
@@ -272,18 +273,21 @@ def test_multiuser_bola_isolation_and_personalized_goals():
             daily_glycemic_load_limit=100.0,
             meal_carb_limit_g=55.0,
         ),
-        explanation="Plan enfocado a mantenimiento muscular con entrenamiento de fuerza.",
+        explanation="Plan enfocado a control estricto de diabetes.",
     )
     with patch("app.main.suggest_goals_from_profile", new=AsyncMock(return_value=suggested)):
         sugg_resp = client.post(
             "/api/v1/profile/suggest-goals",
-            json={"profile_description": "Hombre 178 cm 82 kg entreno pesas 3 veces por semana"},
+            json={"profile_description": "Diabetes tipo 2, 178 cm 82 kg"},
         )
     assert sugg_resp.status_code == 200
+    assert sugg_resp.json()["goals"]["health_profile"] == "diabetes"
     assert sugg_resp.json()["goals"]["daily_calorie_limit"] == 2200.0
 
     upd = client.put("/api/v1/profile/goals", json=suggested.goals.model_dump())
     assert upd.status_code == 200
+    assert upd.json()["goals"]["health_profile"] == "diabetes"
+    assert client.get("/api/v1/auth/status").json()["health_profile"] == "diabetes"
     assert client.get("/api/v1/summary").json()["daily_calorie_limit"] == 2200.0
 
     # Susana still has her own meal and her own default 1750 kcal goal

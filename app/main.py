@@ -192,6 +192,7 @@ def auth_status(
             "auth_required": False,
             "authenticated": True,
             "username": local.username,
+            "health_profile": local.goals.health_profile,
             "has_users": True,
         }
     session_info = get_session_user(request)
@@ -200,6 +201,7 @@ def auth_status(
         "auth_required": True,
         "authenticated": user is not None,
         "username": user.username if user else None,
+        "health_profile": user.goals.health_profile if user else None,
         "has_users": repo.count_users() > 0,
     }
 
@@ -313,6 +315,7 @@ async def analyze_meal_from_text(
             description=payload.description,
             remaining_daily_carbs_g=summary.remaining_carbs_g,
             meal_carb_limit_g=current_user.goals.meal_carb_limit_g,
+            health_profile=current_user.goals.health_profile,
         )
     except GeminiNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -348,6 +351,7 @@ async def analyze_meal_from_photo(
             note=note[:200],
             remaining_daily_carbs_g=summary.remaining_carbs_g,
             meal_carb_limit_g=current_user.goals.meal_carb_limit_g,
+            health_profile=current_user.goals.health_profile,
         )
     except GeminiNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

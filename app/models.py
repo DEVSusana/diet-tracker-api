@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 TrafficLight = Literal["green", "yellow", "red"]
 SpikeRisk = Literal["low", "moderate", "high"]
+HealthProfile = Literal["prediabetes", "diabetes", "weight_loss", "general"]
 
 
 class IngredientBreakdown(BaseModel):
@@ -113,8 +114,9 @@ class BarcodeProduct(BaseModel):
 
 
 class UserGoals(BaseModel):
-    """Personalized daily nutrition and glycemic targets per user."""
+    """Personalized daily nutrition, glycemic targets, and health profile per user."""
 
+    health_profile: HealthProfile = "prediabetes"
     daily_calorie_limit: float = Field(default=1750.0, ge=1000.0, le=5000.0)
     daily_protein_goal_g: float = Field(default=110.0, ge=30.0, le=350.0)
     daily_fat_limit_g: float = Field(default=65.0, ge=20.0, le=250.0)

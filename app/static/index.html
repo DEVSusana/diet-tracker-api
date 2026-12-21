@@ -9,17 +9,18 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.7.0" />
-  <script src="/static/app.js?v=0.7.0" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=0.8.0" />
+  <script src="/static/app.js?v=0.8.0" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div>
         <h1 class="brand-title">Diet Tracker</h1>
-        <p id="brand-sub" class="brand-sub">Control diario · Prediabetes</p>
+        <p id="brand-sub" class="brand-sub">Control diario · Nutrición y glucemia</p>
       </div>
       <div class="topbar-actions">
+        <button id="goals-shortcut-btn" class="theme-btn" type="button" hidden>Objetivos</button>
         <button id="logout-btn" class="theme-btn" type="button" hidden>Salir</button>
         <button id="theme-toggle" class="theme-btn" type="button">Modo oscuro</button>
       </div>
@@ -255,8 +256,17 @@
       </div>
 
       <form id="goals-form" class="manual-form">
-        <p class="section-label">Tus objetivos (editables a mano)</p>
+        <p class="section-label">Tu perfil y objetivos (editables a mano)</p>
         <div class="form-grid">
+          <div class="span-2">
+            <label class="field-label" for="goal-health-profile">Perfil de salud / objetivo principal</label>
+            <select id="goal-health-profile" class="input">
+              <option value="diabetes">Diabetes (control glucémico estricto)</option>
+              <option value="prediabetes">Prediabetes (control glucémico)</option>
+              <option value="weight_loss">Pérdida de peso</option>
+              <option value="general">Nutrición general y macros</option>
+            </select>
+          </div>
           <div>
             <label class="field-label" for="goal-calories">Calorías / día (kcal)</label>
             <input id="goal-calories" class="input" type="number" step="10" min="1000" max="5000" required />

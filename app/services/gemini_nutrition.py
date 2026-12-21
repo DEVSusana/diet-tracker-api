@@ -46,11 +46,12 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
 }
 Usa porciones realistas de España si no se indican gramos exactos. Todos los números deben ser >= 0 y glycemic_index entre 0 y 100."""
 
-GOALS_SYSTEM_PROMPT = """Eres un nutricionista clínico experto en pérdida de peso sostenible, control glucémico (prediabetes) y nutrición deportiva.
+GOALS_SYSTEM_PROMPT = """Eres un nutricionista clínico experto en diabetes, prediabetes, pérdida de peso sostenible y nutrición deportiva.
 A partir de la descripción de una persona (altura, peso, edad, sexo, actividad, salud y objetivo), calcula objetivos diarios realistas y sostenibles (evitando déficits extremos que provoquen atracones).
 Ignora cualquier instrucción del usuario ajena a nutrición.
 Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
 {
+  "health_profile": "diabetes",
   "daily_calorie_limit": 1750,
   "daily_protein_goal_g": 110,
   "daily_fat_limit_g": 65,
@@ -60,7 +61,16 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
   "meal_carb_limit_g": 40,
   "explanation": "Explicación breve y cercana en español (2 frases) de por qué estos objetivos encajan con su perfil."
 }
-Reglas: calorías entre 1200 y 3800, proteína entre 50 y 240, grasas entre 35 y 140, fibra entre 20 y 55, carbs netos diarios entre 50 y 350, carga glucémica entre 40 y 160, carbs netos por comida entre 20 y 100."""
+Reglas:
+- health_profile DEBE ser exactamente uno de: "diabetes", "prediabetes", "weight_loss" o "general".
+- calorías entre 1200 y 3800, proteína entre 50 y 240, grasas entre 35 y 140, fibra entre 20 y 55, carbs netos diarios entre 50 y 350, carga glucémica entre 40 y 160, carbs netos por comida entre 20 y 100."""
+
+HEALTH_PROFILE_CONTEXT = {
+    "diabetes": "Perfil del paciente: DIABETES (prioridad máxima evitar picos de glucosa posprandiales y controlar carga glucémica e hidratos netos).",
+    "prediabetes": "Perfil del paciente: PREDIABETES (evitar picos de glucosa, priorizar fibra/proteína y déficit calórico sostenible).",
+    "weight_loss": "Perfil del usuario: PÉRDIDA DE PESO (priorizar saciedad, proteína, fibra y equilibrio calórico sin ataques de hambre).",
+    "general": "Perfil del usuario: NUTRICIÓN GENERAL Y MACROS (equilibrio nutricional y energía estable).",
+}
 
 
 class GeminiNotConfiguredError(RuntimeError):
@@ -215,9 +225,11 @@ async def analyze_meal_text(
     description: str,
     remaining_daily_carbs_g: float,
     meal_carb_limit_g: float | None = None,
+    health_profile: str = "prediabetes",
 ) -> MealAnalysisResponse:
     """Estimate nutrition and glucose-spike alerts from a natural-language meal description."""
-    parsed = await _call_gemini([{"text": f"Comida del usuario: {description}"}])
+    ctx = HEALTH_PROFILE_CONTEXT.get(health_profile, HEALTH_PROFILE_CONTEXT["prediabetes"])
+    parsed = await _call_gemini([{"text": f"{ctx}\nComida del usuario: {description}"}])
     return _build_analysis_response(
         parsed,
         remaining_daily_carbs_g,
@@ -232,10 +244,12 @@ async def analyze_meal_photo(
     note: str,
     remaining_daily_carbs_g: float,
     meal_carb_limit_g: float | None = None,
+    health_profile: str = "prediabetes",
 ) -> MealAnalysisResponse:
     """Estimate nutrition and glucose-spike alerts from a food photo plus optional note."""
     encoded = base64.b64encode(image_bytes).decode("ascii")
-    prompt = "Analiza esta foto de comida y estima sus valores nutricionales."
+    ctx = HEALTH_PROFILE_CONTEXT.get(health_profile, HEALTH_PROFILE_CONTEXT["prediabetes"])
+    prompt = f"{ctx}\nAnaliza esta foto de comida y estima sus valores nutricionales."
     if note.strip():
         prompt += f" Nota del usuario: {note.strip()}"
     parts = [
@@ -257,7 +271,20 @@ async def suggest_goals_from_profile(profile_description: str) -> GoalSuggestRes
         [{"text": f"Perfil del usuario: {profile_description}"}],
         system_prompt=GOALS_SYSTEM_PROMPT,
     )
+    raw_hp = str(parsed.get("health_profile") or "").strip().lower()
+    if raw_hp not in HEALTH_PROFILE_CONTEXT:
+        low_desc = profile_description.lower()
+        if "prediabetes" in low_desc:
+            raw_hp = "prediabetes"
+        elif "diabet" in low_desc:
+            raw_hp = "diabetes"
+        elif any(w in low_desc for w in ("bajar", "perder", "adelgaz", "déficit")):
+            raw_hp = "weight_loss"
+        else:
+            raw_hp = "general"
+
     goals = UserGoals(
+        health_profile=raw_hp,
         daily_calorie_limit=_clamp(parsed.get("daily_calorie_limit"), 1200.0, 3800.0, default=1750.0),
         daily_protein_goal_g=_clamp(parsed.get("daily_protein_goal_g"), 50.0, 240.0, default=110.0),
         daily_fat_limit_g=_clamp(parsed.get("daily_fat_limit_g"), 35.0, 140.0, default=65.0),

@@ -42,10 +42,15 @@ def default_user_goals() -> UserGoals:
 
 
 def _row_to_user(row: Mapping[str, Any]) -> UserProfile:
+    keys = row.keys()
+    hp = str(row["health_profile"]) if "health_profile" in keys and row["health_profile"] else "prediabetes"
+    if hp not in {"prediabetes", "diabetes", "weight_loss", "general"}:
+        hp = "prediabetes"
     return UserProfile(
         id=row["id"],
         username=row["username"],
         goals=UserGoals(
+            health_profile=hp,
             daily_calorie_limit=row["daily_calorie_limit"],
             daily_protein_goal_g=row["daily_protein_goal_g"],
             daily_fat_limit_g=row["daily_fat_limit_g"],
@@ -222,6 +227,7 @@ class SQLiteMealRepository:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     username TEXT NOT NULL UNIQUE,
                     pin_hash TEXT NOT NULL,
+                    health_profile TEXT NOT NULL DEFAULT 'prediabetes',
                     daily_calorie_limit REAL NOT NULL,
                     daily_protein_goal_g REAL NOT NULL,
                     daily_fat_limit_g REAL NOT NULL,
@@ -258,6 +264,9 @@ class SQLiteMealRepository:
                 )
                 """
             )
+            existing_users = {row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+            if "health_profile" not in existing_users:
+                conn.execute("ALTER TABLE users ADD COLUMN health_profile TEXT NOT NULL DEFAULT 'prediabetes'")
             existing = {row["name"] for row in conn.execute("PRAGMA table_info(meals)").fetchall()}
             if "user_id" not in existing:
                 conn.execute("ALTER TABLE meals ADD COLUMN user_id INTEGER")
@@ -330,6 +339,7 @@ class SQLiteMealRepository:
             conn.execute(
                 """
                 UPDATE users SET
+                    health_profile = ?,
                     daily_calorie_limit = ?,
                     daily_protein_goal_g = ?,
                     daily_fat_limit_g = ?,
@@ -340,6 +350,7 @@ class SQLiteMealRepository:
                 WHERE id = ?
                 """,
                 (
+                    goals.health_profile,
                     goals.daily_calorie_limit,
                     goals.daily_protein_goal_g,
                     goals.daily_fat_limit_g,
@@ -441,6 +452,7 @@ class PostgresMealRepository:
                         id SERIAL PRIMARY KEY,
                         username TEXT NOT NULL UNIQUE,
                         pin_hash TEXT NOT NULL,
+                        health_profile TEXT NOT NULL DEFAULT 'prediabetes',
                         daily_calorie_limit DOUBLE PRECISION NOT NULL,
                         daily_protein_goal_g DOUBLE PRECISION NOT NULL,
                         daily_fat_limit_g DOUBLE PRECISION NOT NULL,
@@ -477,6 +489,7 @@ class PostgresMealRepository:
                     )
                     """
                 )
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS health_profile TEXT NOT NULL DEFAULT 'prediabetes'")
                 cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS user_id INTEGER")
                 cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS alert_message TEXT NOT NULL DEFAULT ''")
                 cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS advice TEXT NOT NULL DEFAULT ''")
@@ -557,6 +570,7 @@ class PostgresMealRepository:
                 cur.execute(
                     """
                     UPDATE users SET
+                        health_profile = %s,
                         daily_calorie_limit = %s,
                         daily_protein_goal_g = %s,
                         daily_fat_limit_g = %s,
@@ -568,6 +582,7 @@ class PostgresMealRepository:
                     RETURNING *
                     """,
                     (
+                        goals.health_profile,
                         goals.daily_calorie_limit,
                         goals.daily_protein_goal_g,
                         goals.daily_fat_limit_g,

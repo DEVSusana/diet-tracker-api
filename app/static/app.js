@@ -4,8 +4,15 @@
   const GLYCEMIC_LABELS = { green: 'Glucemia OK', yellow: 'Cerca del límite', red: 'Límite superado' };
   const CALORIE_LABELS = { green: 'Calorías OK', yellow: 'Cerca del límite', red: 'Calorías superadas' };
   const MEAL_LABELS = { green: 'Bajo impacto', yellow: 'Impacto medio', red: 'Riesgo pico' };
+  const PROFILE_LABELS = {
+    diabetes: 'Diabetes',
+    prediabetes: 'Prediabetes',
+    weight_loss: 'Pérdida de peso',
+    general: 'Nutrición y macros',
+  };
   const COLORS = { green: 'var(--status-green)', yellow: 'var(--status-yellow)', red: 'var(--status-red)' };
   let lastAnalysis = null;
+  let currentUsername = '';
 
   const $ = (id) => document.getElementById(id);
 
@@ -42,24 +49,44 @@
     $('app-main').hidden = true;
     $('pin-gate').hidden = false;
     $('logout-btn').hidden = true;
-    $('brand-sub').textContent = 'Control diario · Prediabetes';
+    $('goals-shortcut-btn').hidden = true;
+    $('brand-sub').textContent = 'Control diario · Nutrición y glucemia';
     setAuthTab(preferRegister ? 'register' : 'login');
     if (message) {
       $(preferRegister ? 'register-error' : 'login-error').textContent = message;
     }
   }
 
-  function showAppMain(username, authRequired) {
+  function updateBrandSubtitle(username, healthProfile) {
+    const profileLabel = PROFILE_LABELS[healthProfile] || 'Nutrición y glucemia';
+    $('brand-sub').textContent = username && username !== 'local'
+      ? `@${username} · ${profileLabel}`
+      : `Control diario · ${profileLabel}`;
+  }
+
+  function showAppMain(username, authRequired, healthProfile = 'prediabetes') {
     currentAuthRequired = Boolean(authRequired);
+    currentUsername = username || '';
     $('pin-gate').hidden = true;
     $('app-main').hidden = false;
+    $('goals-shortcut-btn').hidden = false;
     $('logout-btn').hidden = !currentAuthRequired;
-    $('brand-sub').textContent = username && username !== 'local'
-      ? `@${username} · Control diario`
-      : 'Control diario · Prediabetes';
+    updateBrandSubtitle(currentUsername, healthProfile);
+  }
+
+  function openGoalsPanel(welcomeMsg = '') {
+    const details = $('goals-details');
+    details.open = true;
+    if (welcomeMsg) {
+      $('goals-ai-status').textContent = welcomeMsg;
+    }
+    details.scrollIntoView({ behavior: 'smooth' });
   }
 
   function populateGoalsForm(goals) {
+    if (goals.health_profile) {
+      $('goal-health-profile').value = goals.health_profile;
+    }
     $('goal-calories').value = Math.round(goals.daily_calorie_limit);
     $('goal-protein').value = goals.daily_protein_goal_g;
     $('goal-fat').value = goals.daily_fat_limit_g;
@@ -75,6 +102,7 @@
     const profile = await res.json();
     if (profile.goals) {
       populateGoalsForm(profile.goals);
+      updateBrandSubtitle(profile.username || currentUsername, profile.goals.health_profile);
     }
   }
 
@@ -357,7 +385,7 @@
         return;
       }
       $('login-pin').value = '';
-      showAppMain(data.username, true);
+      showAppMain(data.username, true, data.goals ? data.goals.health_profile : 'prediabetes');
       if (data.goals) populateGoalsForm(data.goals);
       await refresh();
     } finally {
@@ -388,9 +416,10 @@
       }
       $('reg-pin').value = '';
       $('reg-invite').value = '';
-      showAppMain(data.username, true);
+      showAppMain(data.username, true, data.goals ? data.goals.health_profile : 'prediabetes');
       if (data.goals) populateGoalsForm(data.goals);
       await refresh();
+      openGoalsPanel('¡Cuenta creada! Elige tu perfil (diabetes, prediabetes...) y calcula tus objetivos con Gemini o ajústalos a mano.');
     } finally {
       btn.disabled = false;
     }
@@ -439,6 +468,7 @@
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          health_profile: $('goal-health-profile').value,
           daily_calorie_limit: parseFloat($('goal-calories').value),
           daily_protein_goal_g: parseFloat($('goal-protein').value),
           daily_fat_limit_g: parseFloat($('goal-fat').value),
@@ -453,7 +483,11 @@
         msg.textContent = data.detail || 'Error al guardar objetivos.';
         return;
       }
-      msg.textContent = 'Objetivos guardados y aplicados a tu panel.';
+      const updated = await res.json();
+      if (updated.goals) {
+        updateBrandSubtitle(updated.username || currentUsername, updated.goals.health_profile);
+      }
+      msg.textContent = 'Perfil y objetivos guardados y aplicados a tu panel.';
       await refresh();
     } finally {
       btn.disabled = false;
@@ -465,6 +499,7 @@
     $('target-date').value = todayIso();
 
     $('theme-toggle').addEventListener('click', toggleTheme);
+    $('goals-shortcut-btn').addEventListener('click', () => openGoalsPanel(''));
     $('logout-btn').addEventListener('click', handleLogout);
     $('tab-login').addEventListener('click', () => setAuthTab('login'));
     $('tab-register').addEventListener('click', () => setAuthTab('register'));
@@ -504,7 +539,7 @@
       showPinGate('', firstSetup);
       return;
     }
-    showAppMain(auth.username, auth.auth_required);
+    showAppMain(auth.username, auth.auth_required, auth.health_profile || 'prediabetes');
     await loadUserGoals();
     refresh();
   }
