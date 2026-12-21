@@ -110,3 +110,51 @@ class BarcodeProduct(BaseModel):
     protein_per_100g: float
     fat_per_100g: float
     calories_per_100g: float
+
+
+class UserGoals(BaseModel):
+    """Personalized daily nutrition and glycemic targets per user."""
+
+    daily_calorie_limit: float = Field(default=1750.0, ge=1000.0, le=5000.0)
+    daily_protein_goal_g: float = Field(default=110.0, ge=30.0, le=350.0)
+    daily_fat_limit_g: float = Field(default=65.0, ge=20.0, le=250.0)
+    daily_fiber_goal_g: float = Field(default=30.0, ge=10.0, le=100.0)
+    daily_carb_limit_g: float = Field(default=115.0, ge=20.0, le=500.0)
+    daily_glycemic_load_limit: float = Field(default=75.0, ge=20.0, le=250.0)
+    meal_carb_limit_g: float = Field(default=40.0, ge=10.0, le=150.0)
+
+
+class UserProfile(BaseModel):
+    """Public user profile returned to the authenticated owner."""
+
+    id: int
+    username: str
+    goals: UserGoals
+
+
+class UserRegisterRequest(BaseModel):
+    """Payload to create a private user account with an invite code."""
+
+    username: str = Field(..., min_length=2, max_length=30, pattern=r"^[a-zA-Z0-9_.-]+$")
+    pin: str = Field(..., min_length=4, max_length=64)
+    invite_code: str = Field(default="", max_length=64)
+
+
+class UserLoginRequest(BaseModel):
+    """Payload for multi-user login."""
+
+    username: str = Field(..., min_length=2, max_length=30)
+    pin: str = Field(..., min_length=1, max_length=64)
+
+
+class GoalSuggestRequest(BaseModel):
+    """Natural-language user profile sent to Gemini to suggest personalized goals."""
+
+    profile_description: str = Field(..., min_length=5, max_length=600)
+
+
+class GoalSuggestResponse(BaseModel):
+    """Suggested personalized daily goals plus explanation from Gemini."""
+
+    goals: UserGoals
+    explanation: str

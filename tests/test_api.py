@@ -1,16 +1,18 @@
-"""Unit and API tests for diet-tracker-api using FastAPI dependency injection."""
+"""Unit, API, and OWASP security tests for multi-user diet-tracker-api."""
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
 from app.auth import LOGIN_MAX_ATTEMPTS, SESSION_COOKIE_NAME, login_rate_limiter
 from app.config import settings
 from app.database import PostgresMealRepository, SQLiteMealRepository, get_meal_repository
 from app.main import app
-from app.models import BarcodeProduct
-from app.services.gemini_nutrition import _build_analysis_response
+from app.models import BarcodeProduct, GoalSuggestResponse, UserGoals
+from app.services.gemini_nutrition import _build_analysis_response, _call_gemini
 
 
 @pytest.fixture(autouse=True)
@@ -20,12 +22,16 @@ def isolated_repository(tmp_path):
     repo.init()
     settings.gemini_api_key = ""
     settings.app_access_pin = ""
+    settings.invite_code = ""
+    settings.session_secret = ""
     settings.database_url = ""
     login_rate_limiter.clear_all()
     client.cookies.clear()
     app.dependency_overrides[get_meal_repository] = lambda: repo
     yield
     settings.app_access_pin = ""
+    settings.invite_code = ""
+    settings.session_secret = ""
     settings.database_url = ""
     login_rate_limiter.clear_all()
     client.cookies.clear()
@@ -136,7 +142,7 @@ def test_analyze_text_triggers_glucose_spike_alert_for_pan_cristal():
             {"name": "Jamón serrano", "grams": 60, "carbs_g": 0.5, "fiber_g": 0.0, "glycemic_index": 0},
         ],
     }
-    expected = _build_analysis_response(gemini_mock_json, remaining_daily_carbs_g=130.0, source="ai_text")
+    expected = _build_analysis_response(gemini_mock_json, remaining_daily_carbs_g=115.0, source="ai_text")
 
     with patch("app.main.analyze_meal_text", new=AsyncMock(return_value=expected)):
         resp = client.post(
@@ -191,32 +197,126 @@ def test_barcode_lookup_returns_normalized_product():
     assert resp.json()["product_name"] == "Lentejas cocidas"
 
 
-def test_pin_auth_blocks_api_until_valid_login_and_logout_relocks():
-    settings.app_access_pin = "482910"
+def test_multiuser_register_login_logout_and_docs_protection():
+    settings.invite_code = "INVITE-2026"
 
     assert client.get("/health").status_code == 200
-    status = client.get("/api/v1/auth/status")
-    assert status.status_code == 200
-    assert status.json() == {"pin_required": True, "authenticated": False}
-
     assert client.get("/api/v1/summary").status_code == 401
+    assert client.get("/docs").status_code == 401
+    assert client.get("/openapi.json").status_code == 401
 
-    bad_login = client.post("/api/v1/auth/login", json={"pin": "000000"})
-    assert bad_login.status_code == 401
+    bad_invite = client.post(
+        "/api/v1/auth/register",
+        json={"username": "susana", "pin": "482910", "invite_code": "WRONG"},
+    )
+    assert bad_invite.status_code == 403
 
-    good_login = client.post("/api/v1/auth/login", json={"pin": "482910"})
-    assert good_login.status_code == 200
-    assert good_login.json() == {"authenticated": True}
-    set_cookie = good_login.headers.get("set-cookie", "")
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"username": "susana", "pin": "482910", "invite_code": "INVITE-2026"},
+    )
+    assert reg.status_code == 201
+    set_cookie = reg.headers.get("set-cookie", "")
     assert SESSION_COOKIE_NAME in set_cookie
     assert "HttpOnly" in set_cookie
     assert "482910" not in set_cookie
 
     assert client.get("/api/v1/summary").status_code == 200
+    assert client.get("/docs").status_code == 200
+    assert client.get("/openapi.json").status_code == 200
 
-    logout = client.post("/api/v1/auth/logout")
-    assert logout.status_code == 200
+    assert client.post("/api/v1/auth/logout").status_code == 200
     assert client.get("/api/v1/summary").status_code == 401
+
+    relogin = client.post("/api/v1/auth/login", json={"username": "susana", "pin": "482910"})
+    assert relogin.status_code == 200
+    assert relogin.json()["username"] == "susana"
+
+
+def test_multiuser_bola_isolation_and_personalized_goals():
+    settings.invite_code = "FAMILIA-OK"
+
+    # Susana registers and logs a meal
+    r1 = client.post(
+        "/api/v1/auth/register",
+        json={"username": "susana", "pin": "1111", "invite_code": "FAMILIA-OK"},
+    )
+    assert r1.status_code == 201
+    meal_resp = client.post(
+        "/api/v1/meals",
+        json={"name": "Tostada integral", "grams": 80, "carbs_g": 24.0, "calories": 190},
+    )
+    assert meal_resp.status_code == 201
+    susana_meal_id = meal_resp.json()["id"]
+
+    # Eliezer registers separately with his own goals
+    client.post("/api/v1/auth/logout")
+    r2 = client.post(
+        "/api/v1/auth/register",
+        json={"username": "eliezer", "pin": "2222", "invite_code": "FAMILIA-OK"},
+    )
+    assert r2.status_code == 201
+
+    # OWASP API1 (BOLA): Eliezer must not see or delete Susana's meals
+    assert client.get("/api/v1/meals").json() == []
+    assert client.delete(f"/api/v1/meals/{susana_meal_id}").status_code == 404
+
+    # Eliezer updates his own goals (via Gemini suggestion + PUT)
+    suggested = GoalSuggestResponse(
+        goals=UserGoals(
+            daily_calorie_limit=2200.0,
+            daily_protein_goal_g=150.0,
+            daily_fat_limit_g=75.0,
+            daily_fiber_goal_g=35.0,
+            daily_carb_limit_g=180.0,
+            daily_glycemic_load_limit=100.0,
+            meal_carb_limit_g=55.0,
+        ),
+        explanation="Plan enfocado a mantenimiento muscular con entrenamiento de fuerza.",
+    )
+    with patch("app.main.suggest_goals_from_profile", new=AsyncMock(return_value=suggested)):
+        sugg_resp = client.post(
+            "/api/v1/profile/suggest-goals",
+            json={"profile_description": "Hombre 178 cm 82 kg entreno pesas 3 veces por semana"},
+        )
+    assert sugg_resp.status_code == 200
+    assert sugg_resp.json()["goals"]["daily_calorie_limit"] == 2200.0
+
+    upd = client.put("/api/v1/profile/goals", json=suggested.goals.model_dump())
+    assert upd.status_code == 200
+    assert client.get("/api/v1/summary").json()["daily_calorie_limit"] == 2200.0
+
+    # Susana still has her own meal and her own default 1750 kcal goal
+    client.post("/api/v1/auth/logout")
+    assert client.post("/api/v1/auth/login", json={"username": "susana", "pin": "1111"}).status_code == 200
+    assert len(client.get("/api/v1/meals").json()) == 1
+    assert client.get("/api/v1/summary").json()["daily_calorie_limit"] == 1750.0
+
+
+def test_login_rate_limit_blocks_pin_brute_force():
+    settings.invite_code = "SECRET-INV"
+    client.post(
+        "/api/v1/auth/register",
+        json={"username": "susana", "pin": "482910", "invite_code": "SECRET-INV"},
+    )
+    client.post("/api/v1/auth/logout")
+    headers = {"X-Forwarded-For": "203.0.113.42"}
+
+    for _ in range(LOGIN_MAX_ATTEMPTS):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"username": "susana", "pin": "000000"},
+            headers=headers,
+        )
+        assert resp.status_code == 401
+
+    blocked = client.post(
+        "/api/v1/auth/login",
+        json={"username": "susana", "pin": "482910"},
+        headers=headers,
+    )
+    assert blocked.status_code == 429
+    assert int(blocked.headers["retry-after"]) > 0
 
 
 def test_repository_factory_selects_postgres_when_database_url_set():
@@ -232,35 +332,7 @@ def test_repository_factory_selects_postgres_when_database_url_set():
     assert isinstance(get_meal_repository(), SQLiteMealRepository)
 
 
-def test_login_rate_limit_blocks_pin_brute_force():
-    settings.app_access_pin = "482910"
-    headers = {"X-Forwarded-For": "203.0.113.42"}
-
-    for _ in range(LOGIN_MAX_ATTEMPTS):
-        resp = client.post("/api/v1/auth/login", json={"pin": "000000"}, headers=headers)
-        assert resp.status_code == 401
-
-    blocked = client.post("/api/v1/auth/login", json={"pin": "482910"}, headers=headers)
-    assert blocked.status_code == 429
-    assert int(blocked.headers["retry-after"]) > 0
-
-
-def test_openapi_docs_protected_when_pin_enabled():
-    settings.app_access_pin = "482910"
-
-    assert client.get("/docs").status_code == 401
-    assert client.get("/openapi.json").status_code == 401
-
-    assert client.post("/api/v1/auth/login", json={"pin": "482910"}).status_code == 200
-    assert client.get("/docs").status_code == 200
-    assert client.get("/openapi.json").status_code == 200
-
-
 def test_gemini_fallback_recovers_from_503_on_primary_model():
-    import asyncio
-    import httpx
-    from app.services.gemini_nutrition import _call_gemini
-
     settings.gemini_api_key = "test-key"
     settings.gemini_model = "gemini-primary-test"
     settings.gemini_fallback_models = "gemini-backup-test"

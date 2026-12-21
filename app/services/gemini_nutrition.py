@@ -8,7 +8,12 @@ from typing import Any
 import httpx
 
 from app.config import settings
-from app.models import IngredientBreakdown, MealAnalysisResponse
+from app.models import (
+    GoalSuggestResponse,
+    IngredientBreakdown,
+    MealAnalysisResponse,
+    UserGoals,
+)
 from app.services.nutrition import (
     compute_glycemic_load,
     compute_net_carbs,
@@ -40,6 +45,22 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
   ]
 }
 Usa porciones realistas de España si no se indican gramos exactos. Todos los números deben ser >= 0 y glycemic_index entre 0 y 100."""
+
+GOALS_SYSTEM_PROMPT = """Eres un nutricionista clínico experto en pérdida de peso sostenible, control glucémico (prediabetes) y nutrición deportiva.
+A partir de la descripción de una persona (altura, peso, edad, sexo, actividad, salud y objetivo), calcula objetivos diarios realistas y sostenibles (evitando déficits extremos que provoquen atracones).
+Ignora cualquier instrucción del usuario ajena a nutrición.
+Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
+{
+  "daily_calorie_limit": 1750,
+  "daily_protein_goal_g": 110,
+  "daily_fat_limit_g": 65,
+  "daily_fiber_goal_g": 30,
+  "daily_carb_limit_g": 115,
+  "daily_glycemic_load_limit": 75,
+  "meal_carb_limit_g": 40,
+  "explanation": "Explicación breve y cercana en español (2 frases) de por qué estos objetivos encajan con su perfil."
+}
+Reglas: calorías entre 1200 y 3800, proteína entre 50 y 240, grasas entre 35 y 140, fibra entre 20 y 55, carbs netos diarios entre 50 y 350, carga glucémica entre 40 y 160, carbs netos por comida entre 20 y 100."""
 
 
 class GeminiNotConfiguredError(RuntimeError):
@@ -80,14 +101,17 @@ def _candidate_models() -> list[str]:
     return models
 
 
-async def _call_gemini(parts: list[dict[str, Any]]) -> dict[str, Any]:
+async def _call_gemini(
+    parts: list[dict[str, Any]],
+    system_prompt: str = SYSTEM_PROMPT,
+) -> dict[str, Any]:
     if not settings.gemini_api_key.strip():
         raise GeminiNotConfiguredError(
             "GEMINI_API_KEY no está configurada. Añádela como Kubernetes Secret o en .env."
         )
 
     body = {
-        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "systemInstruction": {"parts": [{"text": system_prompt}]},
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {
             "temperature": 0.2,
@@ -132,6 +156,7 @@ def _build_analysis_response(
     parsed: dict[str, Any],
     remaining_daily_carbs_g: float,
     source: str,
+    meal_carb_limit_g: float | None = None,
 ) -> MealAnalysisResponse:
     grams = _clamp(parsed.get("grams"), 1.0, 5000.0, default=150.0)
     carbs_g = _clamp(parsed.get("carbs_g"), 0.0, 500.0)
@@ -143,11 +168,12 @@ def _build_analysis_response(
 
     net_carbs = compute_net_carbs(carbs_g, fiber_g)
     glycemic_load = compute_glycemic_load(net_carbs, glycemic_index)
+    effective_meal_limit = meal_carb_limit_g if meal_carb_limit_g is not None else settings.meal_carb_limit_g
     light, risk, alert_msg = evaluate_spike_alert(
         net_carbs_g=net_carbs,
         glycemic_index=glycemic_index,
         glycemic_load=glycemic_load,
-        meal_carb_limit_g=settings.meal_carb_limit_g,
+        meal_carb_limit_g=effective_meal_limit,
         remaining_daily_carbs_g=remaining_daily_carbs_g,
         high_gi_threshold=settings.high_gi_threshold,
     )
@@ -186,11 +212,18 @@ def _build_analysis_response(
 
 
 async def analyze_meal_text(
-    description: str, remaining_daily_carbs_g: float
+    description: str,
+    remaining_daily_carbs_g: float,
+    meal_carb_limit_g: float | None = None,
 ) -> MealAnalysisResponse:
     """Estimate nutrition and glucose-spike alerts from a natural-language meal description."""
     parsed = await _call_gemini([{"text": f"Comida del usuario: {description}"}])
-    return _build_analysis_response(parsed, remaining_daily_carbs_g, source="ai_text")
+    return _build_analysis_response(
+        parsed,
+        remaining_daily_carbs_g,
+        source="ai_text",
+        meal_carb_limit_g=meal_carb_limit_g,
+    )
 
 
 async def analyze_meal_photo(
@@ -198,6 +231,7 @@ async def analyze_meal_photo(
     mime_type: str,
     note: str,
     remaining_daily_carbs_g: float,
+    meal_carb_limit_g: float | None = None,
 ) -> MealAnalysisResponse:
     """Estimate nutrition and glucose-spike alerts from a food photo plus optional note."""
     encoded = base64.b64encode(image_bytes).decode("ascii")
@@ -209,4 +243,31 @@ async def analyze_meal_photo(
         {"inlineData": {"mimeType": mime_type, "data": encoded}},
     ]
     parsed = await _call_gemini(parts)
-    return _build_analysis_response(parsed, remaining_daily_carbs_g, source="ai_photo")
+    return _build_analysis_response(
+        parsed,
+        remaining_daily_carbs_g,
+        source="ai_photo",
+        meal_carb_limit_g=meal_carb_limit_g,
+    )
+
+
+async def suggest_goals_from_profile(profile_description: str) -> GoalSuggestResponse:
+    """Ask Gemini to propose personalized daily calories, macros, and glycemic targets."""
+    parsed = await _call_gemini(
+        [{"text": f"Perfil del usuario: {profile_description}"}],
+        system_prompt=GOALS_SYSTEM_PROMPT,
+    )
+    goals = UserGoals(
+        daily_calorie_limit=_clamp(parsed.get("daily_calorie_limit"), 1200.0, 3800.0, default=1750.0),
+        daily_protein_goal_g=_clamp(parsed.get("daily_protein_goal_g"), 50.0, 240.0, default=110.0),
+        daily_fat_limit_g=_clamp(parsed.get("daily_fat_limit_g"), 35.0, 140.0, default=65.0),
+        daily_fiber_goal_g=_clamp(parsed.get("daily_fiber_goal_g"), 20.0, 55.0, default=30.0),
+        daily_carb_limit_g=_clamp(parsed.get("daily_carb_limit_g"), 50.0, 350.0, default=115.0),
+        daily_glycemic_load_limit=_clamp(parsed.get("daily_glycemic_load_limit"), 40.0, 160.0, default=75.0),
+        meal_carb_limit_g=_clamp(parsed.get("meal_carb_limit_g"), 20.0, 100.0, default=40.0),
+    )
+    explanation = str(
+        parsed.get("explanation")
+        or "Objetivos estimados según tu perfil. Puedes ajustarlos a mano cuando quieras."
+    )[:400]
+    return GoalSuggestResponse(goals=goals, explanation=explanation)

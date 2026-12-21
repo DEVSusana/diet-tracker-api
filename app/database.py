@@ -1,4 +1,4 @@
-"""SQLite and PostgreSQL implementations of MealRepository."""
+"""SQLite and PostgreSQL implementations of multi-user MealRepository."""
 
 from collections.abc import Mapping
 from datetime import date, datetime, timezone
@@ -11,7 +11,14 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app.config import settings
-from app.models import DailySummary, IngredientBreakdown, MealCreate, MealResponse
+from app.models import (
+    DailySummary,
+    IngredientBreakdown,
+    MealCreate,
+    MealResponse,
+    UserGoals,
+    UserProfile,
+)
 from app.repositories import MealRepository
 from app.services.nutrition import (
     compute_glycemic_load,
@@ -19,6 +26,35 @@ from app.services.nutrition import (
     evaluate_spike_alert,
     evaluate_traffic_light,
 )
+
+
+def default_user_goals() -> UserGoals:
+    """Build default UserGoals from runtime configuration."""
+    return UserGoals(
+        daily_calorie_limit=settings.daily_calorie_limit,
+        daily_protein_goal_g=settings.daily_protein_goal_g,
+        daily_fat_limit_g=settings.daily_fat_limit_g,
+        daily_fiber_goal_g=settings.daily_fiber_goal_g,
+        daily_carb_limit_g=settings.daily_carb_limit_g,
+        daily_glycemic_load_limit=settings.daily_glycemic_load_limit,
+        meal_carb_limit_g=settings.meal_carb_limit_g,
+    )
+
+
+def _row_to_user(row: Mapping[str, Any]) -> UserProfile:
+    return UserProfile(
+        id=row["id"],
+        username=row["username"],
+        goals=UserGoals(
+            daily_calorie_limit=row["daily_calorie_limit"],
+            daily_protein_goal_g=row["daily_protein_goal_g"],
+            daily_fat_limit_g=row["daily_fat_limit_g"],
+            daily_fiber_goal_g=row["daily_fiber_goal_g"],
+            daily_carb_limit_g=row["daily_carb_limit_g"],
+            daily_glycemic_load_limit=row["daily_glycemic_load_limit"],
+            meal_carb_limit_g=row["meal_carb_limit_g"],
+        ),
+    )
 
 
 def _parse_ingredients(raw_json: Any) -> list[IngredientBreakdown]:
@@ -40,19 +76,24 @@ def _parse_ingredients(raw_json: Any) -> list[IngredientBreakdown]:
     return parsed
 
 
-def _fallback_meal_alert(net_carbs_g: float, glycemic_index: float, glycemic_load: float) -> str:
+def _fallback_meal_alert(
+    net_carbs_g: float,
+    glycemic_index: float,
+    glycemic_load: float,
+    meal_carb_limit_g: float,
+) -> str:
     _, _, msg = evaluate_spike_alert(
         net_carbs_g=net_carbs_g,
         glycemic_index=glycemic_index,
         glycemic_load=glycemic_load,
-        meal_carb_limit_g=settings.meal_carb_limit_g,
+        meal_carb_limit_g=meal_carb_limit_g,
         remaining_daily_carbs_g=9999.0,
         high_gi_threshold=settings.high_gi_threshold,
     )
     return msg
 
 
-def _row_to_meal(row: Mapping[str, Any]) -> MealResponse:
+def _row_to_meal(row: Mapping[str, Any], meal_carb_limit_g: float) -> MealResponse:
     eaten = row["eaten_date"]
     created = row["created_at"]
     keys = row.keys()
@@ -65,6 +106,7 @@ def _row_to_meal(row: Mapping[str, Any]) -> MealResponse:
             row["net_carbs_g"],
             row["glycemic_index"],
             row["glycemic_load"],
+            meal_carb_limit_g,
         )
 
     return MealResponse(
@@ -89,7 +131,10 @@ def _row_to_meal(row: Mapping[str, Any]) -> MealResponse:
     )
 
 
-def _prepare_meal_record(meal: MealCreate) -> tuple[date, float, float, str, datetime, str, str, str]:
+def _prepare_meal_record(
+    meal: MealCreate,
+    meal_carb_limit_g: float,
+) -> tuple[date, float, float, str, datetime, str, str, str]:
     eaten = meal.eaten_date or date.today()
     net_carbs = compute_net_carbs(meal.carbs_g, meal.fiber_g)
     glycemic_load = compute_glycemic_load(net_carbs, meal.glycemic_index)
@@ -97,7 +142,7 @@ def _prepare_meal_record(meal: MealCreate) -> tuple[date, float, float, str, dat
         net_carbs_g=net_carbs,
         glycemic_index=meal.glycemic_index,
         glycemic_load=glycemic_load,
-        meal_carb_limit_g=settings.meal_carb_limit_g,
+        meal_carb_limit_g=meal_carb_limit_g,
         remaining_daily_carbs_g=9999.0,
         high_gi_threshold=settings.high_gi_threshold,
     )
@@ -108,7 +153,11 @@ def _prepare_meal_record(meal: MealCreate) -> tuple[date, float, float, str, dat
     return eaten, net_carbs, glycemic_load, light, created_at, alert_message, advice, ingredients_json
 
 
-def _build_daily_summary(target_date: date, meals: list[MealResponse]) -> DailySummary:
+def _build_daily_summary(
+    target_date: date,
+    meals: list[MealResponse],
+    goals: UserGoals,
+) -> DailySummary:
     total_carbs = round(sum(m.carbs_g for m in meals), 1)
     total_fiber = round(sum(m.fiber_g for m in meals), 1)
     total_net_carbs = round(sum(m.net_carbs_g for m in meals), 1)
@@ -116,14 +165,14 @@ def _build_daily_summary(target_date: date, meals: list[MealResponse]) -> DailyS
     total_protein = round(sum(m.protein_g for m in meals), 1)
     total_fat = round(sum(m.fat_g for m in meals), 1)
     total_calories = round(sum(m.calories for m in meals), 1)
-    remaining = round(settings.daily_carb_limit_g - total_net_carbs, 1)
-    remaining_kcal = round(settings.daily_calorie_limit - total_calories, 1)
+    remaining = round(goals.daily_carb_limit_g - total_net_carbs, 1)
+    remaining_kcal = round(goals.daily_calorie_limit - total_calories, 1)
 
-    carb_light = evaluate_traffic_light(total_net_carbs, settings.daily_carb_limit_g)
-    gl_light = evaluate_traffic_light(total_gl, settings.daily_glycemic_load_limit)
+    carb_light = evaluate_traffic_light(total_net_carbs, goals.daily_carb_limit_g)
+    gl_light = evaluate_traffic_light(total_gl, goals.daily_glycemic_load_limit)
     severity = {"green": 0, "yellow": 1, "red": 2}
     overall = carb_light if severity[carb_light] >= severity[gl_light] else gl_light
-    calorie_light = evaluate_traffic_light(total_calories, settings.daily_calorie_limit)
+    calorie_light = evaluate_traffic_light(total_calories, goals.daily_calorie_limit)
 
     return DailySummary(
         target_date=target_date,
@@ -135,12 +184,12 @@ def _build_daily_summary(target_date: date, meals: list[MealResponse]) -> DailyS
         total_protein_g=total_protein,
         total_fat_g=total_fat,
         total_calories=total_calories,
-        daily_carb_limit_g=settings.daily_carb_limit_g,
-        daily_glycemic_load_limit=settings.daily_glycemic_load_limit,
-        daily_calorie_limit=settings.daily_calorie_limit,
-        daily_protein_goal_g=settings.daily_protein_goal_g,
-        daily_fat_limit_g=settings.daily_fat_limit_g,
-        daily_fiber_goal_g=settings.daily_fiber_goal_g,
+        daily_carb_limit_g=goals.daily_carb_limit_g,
+        daily_glycemic_load_limit=goals.daily_glycemic_load_limit,
+        daily_calorie_limit=goals.daily_calorie_limit,
+        daily_protein_goal_g=goals.daily_protein_goal_g,
+        daily_fat_limit_g=goals.daily_fat_limit_g,
+        daily_fiber_goal_g=goals.daily_fiber_goal_g,
         remaining_carbs_g=remaining,
         remaining_calories=remaining_kcal,
         traffic_light=overall,
@@ -149,7 +198,7 @@ def _build_daily_summary(target_date: date, meals: list[MealResponse]) -> DailyS
 
 
 class SQLiteMealRepository:
-    """Lightweight SQLite persistence implementing the MealRepository contract."""
+    """Lightweight SQLite persistence implementing the multi-user MealRepository contract."""
 
     def __init__(self, db_path: str | None = None) -> None:
         self._db_path = db_path
@@ -165,12 +214,30 @@ class SQLiteMealRepository:
         return conn
 
     def init(self) -> None:
-        """Create or migrate the meals table in SQLite."""
+        """Create or migrate users and meals tables in SQLite."""
         with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    pin_hash TEXT NOT NULL,
+                    daily_calorie_limit REAL NOT NULL,
+                    daily_protein_goal_g REAL NOT NULL,
+                    daily_fat_limit_g REAL NOT NULL,
+                    daily_fiber_goal_g REAL NOT NULL,
+                    daily_carb_limit_g REAL NOT NULL,
+                    daily_glycemic_load_limit REAL NOT NULL,
+                    meal_carb_limit_g REAL NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS meals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER,
                     name TEXT NOT NULL,
                     grams REAL NOT NULL,
                     carbs_g REAL NOT NULL,
@@ -192,6 +259,8 @@ class SQLiteMealRepository:
                 """
             )
             existing = {row["name"] for row in conn.execute("PRAGMA table_info(meals)").fetchall()}
+            if "user_id" not in existing:
+                conn.execute("ALTER TABLE meals ADD COLUMN user_id INTEGER")
             if "alert_message" not in existing:
                 conn.execute("ALTER TABLE meals ADD COLUMN alert_message TEXT NOT NULL DEFAULT ''")
             if "advice" not in existing:
@@ -199,22 +268,113 @@ class SQLiteMealRepository:
             if "ingredients_json" not in existing:
                 conn.execute("ALTER TABLE meals ADD COLUMN ingredients_json TEXT NOT NULL DEFAULT '[]'")
 
-    def create_meal(self, meal: MealCreate) -> MealResponse:
-        """Persist a meal and return it with calculated glycemic metrics."""
-        eaten, net_carbs, glycemic_load, light, created_at, alert_message, advice, ingredients_json = (
-            _prepare_meal_record(meal)
-        )
+    def count_users(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+            return int(row["cnt"]) if row else 0
 
+    def create_user(self, username: str, pin_hash: str) -> UserProfile:
+        clean_name = username.strip().lower()
+        goals = default_user_goals()
+        created_at = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            is_first = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()["cnt"] == 0
+            cursor = conn.execute(
+                """
+                INSERT INTO users (
+                    username, pin_hash, daily_calorie_limit, daily_protein_goal_g,
+                    daily_fat_limit_g, daily_fiber_goal_g, daily_carb_limit_g,
+                    daily_glycemic_load_limit, meal_carb_limit_g, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_name,
+                    pin_hash,
+                    goals.daily_calorie_limit,
+                    goals.daily_protein_goal_g,
+                    goals.daily_fat_limit_g,
+                    goals.daily_fiber_goal_g,
+                    goals.daily_carb_limit_g,
+                    goals.daily_glycemic_load_limit,
+                    goals.meal_carb_limit_g,
+                    created_at,
+                ),
+            )
+            user_id = cursor.lastrowid
+            if is_first:
+                conn.execute("UPDATE meals SET user_id = ? WHERE user_id IS NULL", (user_id,))
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return _row_to_user(row)
+
+    def get_user_auth_by_username(self, username: str) -> tuple[UserProfile, str] | None:
+        clean_name = username.strip().lower()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username = ?", (clean_name,)).fetchone()
+        if row is None:
+            return None
+        return _row_to_user(row), str(row["pin_hash"])
+
+    def get_user_by_id(self, user_id: int) -> UserProfile | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        return _row_to_user(row) if row is not None else None
+
+    def ensure_local_user(self) -> UserProfile:
+        existing = self.get_user_auth_by_username("local")
+        if existing is not None:
+            return existing[0]
+        return self.create_user("local", "disabled")
+
+    def update_user_goals(self, user_id: int, goals: UserGoals) -> UserProfile:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE users SET
+                    daily_calorie_limit = ?,
+                    daily_protein_goal_g = ?,
+                    daily_fat_limit_g = ?,
+                    daily_fiber_goal_g = ?,
+                    daily_carb_limit_g = ?,
+                    daily_glycemic_load_limit = ?,
+                    meal_carb_limit_g = ?
+                WHERE id = ?
+                """,
+                (
+                    goals.daily_calorie_limit,
+                    goals.daily_protein_goal_g,
+                    goals.daily_fat_limit_g,
+                    goals.daily_fiber_goal_g,
+                    goals.daily_carb_limit_g,
+                    goals.daily_glycemic_load_limit,
+                    goals.meal_carb_limit_g,
+                    user_id,
+                ),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row is None:
+            raise ValueError("User not found")
+        return _row_to_user(row)
+
+    def _user_goals(self, user_id: int) -> UserGoals:
+        user = self.get_user_by_id(user_id)
+        return user.goals if user else default_user_goals()
+
+    def create_meal(self, user_id: int, meal: MealCreate) -> MealResponse:
+        goals = self._user_goals(user_id)
+        eaten, net_carbs, glycemic_load, light, created_at, alert_message, advice, ingredients_json = (
+            _prepare_meal_record(meal, goals.meal_carb_limit_g)
+        )
         with self._connect() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO meals (
-                    name, grams, carbs_g, fiber_g, protein_g, fat_g, calories,
+                    user_id, name, grams, carbs_g, fiber_g, protein_g, fat_g, calories,
                     glycemic_index, net_carbs_g, glycemic_load, traffic_light,
                     source, eaten_date, created_at, alert_message, advice, ingredients_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    user_id,
                     meal.name,
                     meal.grams,
                     meal.carbs_g,
@@ -235,26 +395,28 @@ class SQLiteMealRepository:
                 ),
             )
             row = conn.execute("SELECT * FROM meals WHERE id = ?", (cursor.lastrowid,)).fetchone()
-        return _row_to_meal(row)
+        return _row_to_meal(row, goals.meal_carb_limit_g)
 
-    def list_meals(self, target_date: date) -> list[MealResponse]:
-        """Return all meals logged on a given date, newest first."""
+    def list_meals(self, user_id: int, target_date: date) -> list[MealResponse]:
+        goals = self._user_goals(user_id)
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM meals WHERE eaten_date = ? ORDER BY id DESC",
-                (target_date.isoformat(),),
+                "SELECT * FROM meals WHERE user_id = ? AND eaten_date = ? ORDER BY id DESC",
+                (user_id, target_date.isoformat()),
             ).fetchall()
-        return [_row_to_meal(r) for r in rows]
+        return [_row_to_meal(r, goals.meal_carb_limit_g) for r in rows]
 
-    def delete_meal(self, meal_id: int) -> bool:
-        """Delete a meal by ID. Returns True if a row was removed."""
+    def delete_meal(self, user_id: int, meal_id: int) -> bool:
         with self._connect() as conn:
-            cursor = conn.execute("DELETE FROM meals WHERE id = ?", (meal_id,))
+            cursor = conn.execute(
+                "DELETE FROM meals WHERE id = ? AND user_id = ?",
+                (meal_id, user_id),
+            )
             return cursor.rowcount > 0
 
-    def get_daily_summary(self, target_date: date) -> DailySummary:
-        """Aggregate totals for a date and compute the daily traffic-light status."""
-        return _build_daily_summary(target_date, self.list_meals(target_date))
+    def get_daily_summary(self, user_id: int, target_date: date) -> DailySummary:
+        goals = self._user_goals(user_id)
+        return _build_daily_summary(target_date, self.list_meals(user_id, target_date), goals)
 
 
 class PostgresMealRepository:
@@ -270,13 +432,31 @@ class PostgresMealRepository:
         return psycopg.connect(self._database_url, row_factory=dict_row)
 
     def init(self) -> None:
-        """Create or migrate the meals table in PostgreSQL."""
+        """Create or migrate users and meals tables in PostgreSQL."""
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
+                    CREATE TABLE IF NOT EXISTS users (
+                        id SERIAL PRIMARY KEY,
+                        username TEXT NOT NULL UNIQUE,
+                        pin_hash TEXT NOT NULL,
+                        daily_calorie_limit DOUBLE PRECISION NOT NULL,
+                        daily_protein_goal_g DOUBLE PRECISION NOT NULL,
+                        daily_fat_limit_g DOUBLE PRECISION NOT NULL,
+                        daily_fiber_goal_g DOUBLE PRECISION NOT NULL,
+                        daily_carb_limit_g DOUBLE PRECISION NOT NULL,
+                        daily_glycemic_load_limit DOUBLE PRECISION NOT NULL,
+                        meal_carb_limit_g DOUBLE PRECISION NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                cur.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS meals (
                         id SERIAL PRIMARY KEY,
+                        user_id INTEGER,
                         name TEXT NOT NULL,
                         grams DOUBLE PRECISION NOT NULL,
                         carbs_g DOUBLE PRECISION NOT NULL,
@@ -297,29 +477,135 @@ class PostgresMealRepository:
                     )
                     """
                 )
+                cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS user_id INTEGER")
                 cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS alert_message TEXT NOT NULL DEFAULT ''")
                 cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS advice TEXT NOT NULL DEFAULT ''")
                 cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS ingredients_json TEXT NOT NULL DEFAULT '[]'")
             conn.commit()
 
-    def create_meal(self, meal: MealCreate) -> MealResponse:
-        """Persist a meal in PostgreSQL and return it with calculated glycemic metrics."""
-        eaten, net_carbs, glycemic_load, light, created_at, alert_message, advice, ingredients_json = (
-            _prepare_meal_record(meal)
-        )
+    def count_users(self) -> int:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) AS cnt FROM users")
+                row = cur.fetchone()
+        return int(row["cnt"]) if row else 0
 
+    def create_user(self, username: str, pin_hash: str) -> UserProfile:
+        clean_name = username.strip().lower()
+        goals = default_user_goals()
+        created_at = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) AS cnt FROM users")
+                is_first = (cur.fetchone() or {}).get("cnt", 0) == 0
+                cur.execute(
+                    """
+                    INSERT INTO users (
+                        username, pin_hash, daily_calorie_limit, daily_protein_goal_g,
+                        daily_fat_limit_g, daily_fiber_goal_g, daily_carb_limit_g,
+                        daily_glycemic_load_limit, meal_carb_limit_g, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING *
+                    """,
+                    (
+                        clean_name,
+                        pin_hash,
+                        goals.daily_calorie_limit,
+                        goals.daily_protein_goal_g,
+                        goals.daily_fat_limit_g,
+                        goals.daily_fiber_goal_g,
+                        goals.daily_carb_limit_g,
+                        goals.daily_glycemic_load_limit,
+                        goals.meal_carb_limit_g,
+                        created_at,
+                    ),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise RuntimeError("Failed to create user in PostgreSQL")
+                if is_first:
+                    cur.execute("UPDATE meals SET user_id = %s WHERE user_id IS NULL", (row["id"],))
+            conn.commit()
+        return _row_to_user(row)
+
+    def get_user_auth_by_username(self, username: str) -> tuple[UserProfile, str] | None:
+        clean_name = username.strip().lower()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM users WHERE username = %s", (clean_name,))
+                row = cur.fetchone()
+        if row is None:
+            return None
+        return _row_to_user(row), str(row["pin_hash"])
+
+    def get_user_by_id(self, user_id: int) -> UserProfile | None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM users WHERE id = %s", (user_id,))
+                row = cur.fetchone()
+        return _row_to_user(row) if row is not None else None
+
+    def ensure_local_user(self) -> UserProfile:
+        existing = self.get_user_auth_by_username("local")
+        if existing is not None:
+            return existing[0]
+        return self.create_user("local", "disabled")
+
+    def update_user_goals(self, user_id: int, goals: UserGoals) -> UserProfile:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE users SET
+                        daily_calorie_limit = %s,
+                        daily_protein_goal_g = %s,
+                        daily_fat_limit_g = %s,
+                        daily_fiber_goal_g = %s,
+                        daily_carb_limit_g = %s,
+                        daily_glycemic_load_limit = %s,
+                        meal_carb_limit_g = %s
+                    WHERE id = %s
+                    RETURNING *
+                    """,
+                    (
+                        goals.daily_calorie_limit,
+                        goals.daily_protein_goal_g,
+                        goals.daily_fat_limit_g,
+                        goals.daily_fiber_goal_g,
+                        goals.daily_carb_limit_g,
+                        goals.daily_glycemic_load_limit,
+                        goals.meal_carb_limit_g,
+                        user_id,
+                    ),
+                )
+                row = cur.fetchone()
+            conn.commit()
+        if row is None:
+            raise ValueError("User not found")
+        return _row_to_user(row)
+
+    def _user_goals(self, user_id: int) -> UserGoals:
+        user = self.get_user_by_id(user_id)
+        return user.goals if user else default_user_goals()
+
+    def create_meal(self, user_id: int, meal: MealCreate) -> MealResponse:
+        goals = self._user_goals(user_id)
+        eaten, net_carbs, glycemic_load, light, created_at, alert_message, advice, ingredients_json = (
+            _prepare_meal_record(meal, goals.meal_carb_limit_g)
+        )
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO meals (
-                        name, grams, carbs_g, fiber_g, protein_g, fat_g, calories,
+                        user_id, name, grams, carbs_g, fiber_g, protein_g, fat_g, calories,
                         glycemic_index, net_carbs_g, glycemic_load, traffic_light,
                         source, eaten_date, created_at, alert_message, advice, ingredients_json
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING *
                     """,
                     (
+                        user_id,
                         meal.name,
                         meal.grams,
                         meal.carbs_g,
@@ -343,31 +629,33 @@ class PostgresMealRepository:
             conn.commit()
         if row is None:
             raise RuntimeError("Failed to insert meal into PostgreSQL")
-        return _row_to_meal(row)
+        return _row_to_meal(row, goals.meal_carb_limit_g)
 
-    def list_meals(self, target_date: date) -> list[MealResponse]:
-        """Return all meals logged on a given date, newest first."""
+    def list_meals(self, user_id: int, target_date: date) -> list[MealResponse]:
+        goals = self._user_goals(user_id)
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT * FROM meals WHERE eaten_date = %s ORDER BY id DESC",
-                    (target_date.isoformat(),),
+                    "SELECT * FROM meals WHERE user_id = %s AND eaten_date = %s ORDER BY id DESC",
+                    (user_id, target_date.isoformat()),
                 )
                 rows = cur.fetchall()
-        return [_row_to_meal(r) for r in rows]
+        return [_row_to_meal(r, goals.meal_carb_limit_g) for r in rows]
 
-    def delete_meal(self, meal_id: int) -> bool:
-        """Delete a meal by ID. Returns True if a row was removed."""
+    def delete_meal(self, user_id: int, meal_id: int) -> bool:
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM meals WHERE id = %s", (meal_id,))
+                cur.execute(
+                    "DELETE FROM meals WHERE id = %s AND user_id = %s",
+                    (meal_id, user_id),
+                )
                 deleted = cur.rowcount > 0
             conn.commit()
         return deleted
 
-    def get_daily_summary(self, target_date: date) -> DailySummary:
-        """Aggregate totals for a date and compute the daily traffic-light status."""
-        return _build_daily_summary(target_date, self.list_meals(target_date))
+    def get_daily_summary(self, user_id: int, target_date: date) -> DailySummary:
+        goals = self._user_goals(user_id)
+        return _build_daily_summary(target_date, self.list_meals(user_id, target_date), goals)
 
 
 _default_sqlite_repo = SQLiteMealRepository()

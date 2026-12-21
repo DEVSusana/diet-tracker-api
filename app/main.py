@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for the prediabetes diet tracker microservice."""
+"""FastAPI entrypoint for the multi-user prediabetes & diet tracker microservice."""
 
 from contextlib import asynccontextmanager
 from datetime import date
@@ -9,33 +9,41 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request,
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import httpx
-from pydantic import BaseModel, Field
 
 from app.auth import (
     SESSION_COOKIE_NAME,
-    build_session_token,
+    build_user_session_cookie,
     get_client_ip,
+    get_session_user,
+    hash_pin,
+    is_auth_required,
     is_https_request,
-    is_pin_required,
-    is_request_authenticated,
     login_rate_limiter,
-    verify_pin,
+    verify_invite_code,
+    verify_pin_hash,
 )
 from app.config import settings
 from app.database import get_meal_repository
 from app.models import (
     BarcodeProduct,
     DailySummary,
+    GoalSuggestRequest,
+    GoalSuggestResponse,
     MealAnalysisResponse,
     MealAnalyzeRequest,
     MealCreate,
     MealResponse,
+    UserGoals,
+    UserLoginRequest,
+    UserProfile,
+    UserRegisterRequest,
 )
 from app.repositories import MealRepository
 from app.services.gemini_nutrition import (
     GeminiNotConfiguredError,
     analyze_meal_photo,
     analyze_meal_text,
+    suggest_goals_from_profile,
 )
 from app.services.openfoodfacts import fetch_product_by_barcode
 
@@ -55,10 +63,18 @@ PWA_CSP = (
     "base-uri 'self'"
 )
 
+AUTH_PUBLIC_PATHS = {
+    "/api/v1/auth/status",
+    "/api/v1/auth/register",
+    "/api/v1/auth/login",
+    "/api/v1/auth/logout",
+}
+PROTECTED_DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize repository schema on startup."""
+    """Initialize repository schema and migrations on startup."""
     get_meal_repository().init()
     yield
 
@@ -70,30 +86,45 @@ app = FastAPI(
 )
 
 
-AUTH_PUBLIC_PATHS = {
-    "/api/v1/auth/status",
-    "/api/v1/auth/login",
-    "/api/v1/auth/logout",
-}
-PROTECTED_DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
+def _set_session_cookie(response: Response, request: Request, user: UserProfile) -> None:
+    token = build_user_session_cookie(user.id, user.username)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=settings.session_cookie_max_age_days * 86400,
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request),
+        path="/",
+    )
 
 
-class PinLoginRequest(BaseModel):
-    """Payload for PIN unlock."""
-
-    pin: str = Field(..., min_length=1, max_length=64)
+def get_current_user(
+    request: Request,
+    repo: MealRepository = Depends(get_meal_repository),
+) -> UserProfile:
+    """Resolve the active authenticated user (or 'local' when auth is disabled in dev)."""
+    if not is_auth_required():
+        return repo.ensure_local_user()
+    session_info = get_session_user(request)
+    if session_info is None:
+        raise HTTPException(status_code=401, detail="Inicia sesión para acceder.")
+    user = repo.get_user_by_id(session_info[0])
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sesión caducada. Vuelve a iniciar sesión.")
+    return user
 
 
 @app.middleware("http")
 async def add_security_headers_and_auth(request: Request, call_next) -> Response:
-    """Enforce optional PIN auth on /api/v1/* and OpenAPI docs, and attach OWASP headers."""
+    """Enforce optional multi-user auth on /api/v1/* and OpenAPI docs, and attach OWASP headers."""
     path = request.url.path
     is_protected_api = path.startswith("/api/v1/") and path not in AUTH_PUBLIC_PATHS
     is_protected_docs = path in PROTECTED_DOC_PATHS
-    if (is_protected_api or is_protected_docs) and not is_request_authenticated(request):
+    if is_auth_required() and (is_protected_api or is_protected_docs) and get_session_user(request) is None:
         response: Response = JSONResponse(
             status_code=401,
-            content={"detail": "PIN de acceso requerido."},
+            content={"detail": "Inicia sesión para acceder."},
         )
     else:
         response = await call_next(request)
@@ -149,20 +180,38 @@ def health_check() -> dict[str, str]:
 
 
 @app.get("/api/v1/auth/status", tags=["auth"])
-def auth_status(request: Request) -> dict[str, bool]:
-    """Tell the PWA whether PIN protection is enabled and if the session is unlocked."""
+def auth_status(
+    request: Request,
+    repo: MealRepository = Depends(get_meal_repository),
+) -> dict[str, object]:
+    """Tell the PWA whether multi-user auth is enabled and who is signed in."""
+    auth_req = is_auth_required()
+    if not auth_req:
+        local = repo.ensure_local_user()
+        return {
+            "auth_required": False,
+            "authenticated": True,
+            "username": local.username,
+            "has_users": True,
+        }
+    session_info = get_session_user(request)
+    user = repo.get_user_by_id(session_info[0]) if session_info else None
     return {
-        "pin_required": is_pin_required(),
-        "authenticated": is_request_authenticated(request),
+        "auth_required": True,
+        "authenticated": user is not None,
+        "username": user.username if user else None,
+        "has_users": repo.count_users() > 0,
     }
 
 
-@app.post("/api/v1/auth/login", tags=["auth"])
-def auth_login(payload: PinLoginRequest, request: Request, response: Response) -> dict[str, bool]:
-    """Validate personal PIN with brute-force rate limiting and set an HttpOnly cookie."""
-    if not is_pin_required():
-        return {"authenticated": True}
-
+@app.post("/api/v1/auth/register", response_model=UserProfile, status_code=201, tags=["auth"])
+def auth_register(
+    payload: UserRegisterRequest,
+    request: Request,
+    response: Response,
+    repo: MealRepository = Depends(get_meal_repository),
+) -> UserProfile:
+    """Create a private user account protected by an invite code."""
     client_ip = get_client_ip(request)
     retry_after = login_rate_limiter.retry_after_seconds(client_ip)
     if retry_after > 0:
@@ -172,42 +221,98 @@ def auth_login(payload: PinLoginRequest, request: Request, response: Response) -
             headers={"Retry-After": str(retry_after)},
         )
 
-    if not verify_pin(payload.pin):
+    if is_auth_required() and not verify_invite_code(payload.invite_code):
         login_rate_limiter.record_failure(client_ip)
-        raise HTTPException(status_code=401, detail="PIN incorrecto.")
+        raise HTTPException(status_code=403, detail="Código de invitación incorrecto.")
 
+    clean_username = payload.username.strip().lower()
+    if repo.get_user_auth_by_username(clean_username) is not None:
+        raise HTTPException(status_code=409, detail="Ese nombre de usuario ya existe.")
+
+    user = repo.create_user(clean_username, hash_pin(payload.pin))
     login_rate_limiter.reset(client_ip)
-    token = build_session_token(settings.app_access_pin.strip())
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=token,
-        max_age=settings.session_cookie_max_age_days * 86400,
-        httponly=True,
-        samesite="lax",
-        secure=is_https_request(request),
-        path="/",
-    )
-    return {"authenticated": True}
+    _set_session_cookie(response, request, user)
+    return user
+
+
+@app.post("/api/v1/auth/login", response_model=UserProfile, tags=["auth"])
+def auth_login(
+    payload: UserLoginRequest,
+    request: Request,
+    response: Response,
+    repo: MealRepository = Depends(get_meal_repository),
+) -> UserProfile:
+    """Authenticate an existing user with username + PIN and set an HttpOnly cookie."""
+    client_ip = get_client_ip(request)
+    retry_after = login_rate_limiter.retry_after_seconds(client_ip)
+    if retry_after > 0:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Demasiados intentos fallidos. Espera {retry_after}s.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    record = repo.get_user_auth_by_username(payload.username)
+    if record is None or not verify_pin_hash(payload.pin, record[1]):
+        login_rate_limiter.record_failure(client_ip)
+        raise HTTPException(status_code=401, detail="Usuario o PIN incorrectos.")
+
+    user = record[0]
+    login_rate_limiter.reset(client_ip)
+    _set_session_cookie(response, request, user)
+    return user
 
 
 @app.post("/api/v1/auth/logout", tags=["auth"])
 def auth_logout(response: Response) -> dict[str, bool]:
-    """Clear the session cookie to lock the app."""
+    """Clear the session cookie."""
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return {"authenticated": False}
+
+
+@app.get("/api/v1/profile/goals", response_model=UserProfile, tags=["profile"])
+def get_profile_goals(current_user: UserProfile = Depends(get_current_user)) -> UserProfile:
+    """Return the authenticated user's personalized nutrition targets."""
+    return current_user
+
+
+@app.put("/api/v1/profile/goals", response_model=UserProfile, tags=["profile"])
+def update_profile_goals(
+    goals: UserGoals,
+    current_user: UserProfile = Depends(get_current_user),
+    repo: MealRepository = Depends(get_meal_repository),
+) -> UserProfile:
+    """Persist personalized daily calorie, macro, and glycemic targets for the active user."""
+    return repo.update_user_goals(current_user.id, goals)
+
+
+@app.post("/api/v1/profile/suggest-goals", response_model=GoalSuggestResponse, tags=["profile"])
+async def suggest_profile_goals(
+    payload: GoalSuggestRequest,
+    _current_user: UserProfile = Depends(get_current_user),
+) -> GoalSuggestResponse:
+    """Ask Gemini to propose personalized daily goals from a natural-language user profile."""
+    try:
+        return await suggest_goals_from_profile(payload.profile_description)
+    except GeminiNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"Error al calcular objetivos con Gemini: {exc}") from exc
 
 
 @app.post("/api/v1/meals/analyze", response_model=MealAnalysisResponse, tags=["ai"])
 async def analyze_meal_from_text(
     payload: MealAnalyzeRequest,
+    current_user: UserProfile = Depends(get_current_user),
     repo: MealRepository = Depends(get_meal_repository),
 ) -> MealAnalysisResponse:
     """Estimate nutrition and glucose-spike alert from natural-language text via Gemini."""
-    summary = repo.get_daily_summary(date.today())
+    summary = repo.get_daily_summary(current_user.id, date.today())
     try:
         return await analyze_meal_text(
             description=payload.description,
             remaining_daily_carbs_g=summary.remaining_carbs_g,
+            meal_carb_limit_g=current_user.goals.meal_carb_limit_g,
         )
     except GeminiNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -219,6 +324,7 @@ async def analyze_meal_from_text(
 async def analyze_meal_from_photo(
     photo: UploadFile = File(...),
     note: str = Form(default=""),
+    current_user: UserProfile = Depends(get_current_user),
     repo: MealRepository = Depends(get_meal_repository),
 ) -> MealAnalysisResponse:
     """Estimate nutrition and glucose-spike alert from a food photo via Gemini Vision."""
@@ -234,13 +340,14 @@ async def analyze_meal_from_photo(
     if len(image_bytes) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="La imagen supera el límite de 5 MB.")
 
-    summary = repo.get_daily_summary(date.today())
+    summary = repo.get_daily_summary(current_user.id, date.today())
     try:
         return await analyze_meal_photo(
             image_bytes=image_bytes,
             mime_type=photo.content_type,
             note=note[:200],
             remaining_daily_carbs_g=summary.remaining_carbs_g,
+            meal_carb_limit_g=current_user.goals.meal_carb_limit_g,
         )
     except GeminiNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -251,42 +358,49 @@ async def analyze_meal_from_photo(
 @app.post("/api/v1/meals", response_model=MealResponse, status_code=201, tags=["meals"])
 def log_meal(
     meal: MealCreate,
+    current_user: UserProfile = Depends(get_current_user),
     repo: MealRepository = Depends(get_meal_repository),
 ) -> MealResponse:
-    """Log a meal and return its calculated net carbs, glycemic load, and traffic light."""
-    return repo.create_meal(meal)
+    """Log a meal scoped to the authenticated user."""
+    return repo.create_meal(current_user.id, meal)
 
 
 @app.get("/api/v1/meals", response_model=list[MealResponse], tags=["meals"])
 def get_meals(
     target_date: date = Query(default_factory=date.today),
+    current_user: UserProfile = Depends(get_current_user),
     repo: MealRepository = Depends(get_meal_repository),
 ) -> list[MealResponse]:
-    """List meals for a given date (defaults to today)."""
-    return repo.list_meals(target_date)
+    """List meals for the authenticated user on a given date (defaults to today)."""
+    return repo.list_meals(current_user.id, target_date)
 
 
 @app.delete("/api/v1/meals/{meal_id}", status_code=204, tags=["meals"])
 def remove_meal(
     meal_id: int,
+    current_user: UserProfile = Depends(get_current_user),
     repo: MealRepository = Depends(get_meal_repository),
 ) -> None:
-    """Delete a logged meal by ID."""
-    if not repo.delete_meal(meal_id):
+    """Delete a logged meal by ID only if owned by the authenticated user (OWASP API1)."""
+    if not repo.delete_meal(current_user.id, meal_id):
         raise HTTPException(status_code=404, detail="Meal not found")
 
 
 @app.get("/api/v1/summary", response_model=DailySummary, tags=["meals"])
 def daily_summary(
     target_date: date = Query(default_factory=date.today),
+    current_user: UserProfile = Depends(get_current_user),
     repo: MealRepository = Depends(get_meal_repository),
 ) -> DailySummary:
-    """Return daily totals and prediabetes traffic-light alert status."""
-    return repo.get_daily_summary(target_date)
+    """Return daily totals for the authenticated user against their personal goals."""
+    return repo.get_daily_summary(current_user.id, target_date)
 
 
 @app.get("/api/v1/barcode/{barcode}", response_model=BarcodeProduct, tags=["integrations"])
-async def lookup_barcode(barcode: str) -> BarcodeProduct:
+async def lookup_barcode(
+    barcode: str,
+    _current_user: UserProfile = Depends(get_current_user),
+) -> BarcodeProduct:
     """Look up a packaged food product in Open Food Facts by numeric EAN/UPC barcode."""
     if not BARCODE_PATTERN.match(barcode):
         raise HTTPException(status_code=400, detail="Barcode must be 8 to 14 digits")

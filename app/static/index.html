@@ -9,39 +9,52 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.6.1" />
-  <script src="/static/app.js?v=0.6.1" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=0.7.0" />
+  <script src="/static/app.js?v=0.7.0" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div>
         <h1 class="brand-title">Diet Tracker</h1>
-        <p class="brand-sub">Control diario · Prediabetes</p>
+        <p id="brand-sub" class="brand-sub">Control diario · Prediabetes</p>
       </div>
-      <button id="theme-toggle" class="theme-btn" type="button">Modo oscuro</button>
+      <div class="topbar-actions">
+        <button id="logout-btn" class="theme-btn" type="button" hidden>Salir</button>
+        <button id="theme-toggle" class="theme-btn" type="button">Modo oscuro</button>
+      </div>
     </div>
   </header>
 
   <section id="pin-gate" class="container pin-gate" aria-label="Acceso privado" hidden>
     <div class="card pin-card">
       <p class="section-label">Acceso privado</p>
-      <h2 class="card-title mb-xs">Introduce tu PIN personal</h2>
-      <p class="helper-text mt-0 mb-sm">
-        Protege tu historial de comidas y tu cuota de Gemini API.
-      </p>
-      <form id="pin-form">
-        <label class="field-label" for="pin-input">PIN</label>
-        <input
-          id="pin-input"
-          class="input"
-          type="password"
-          autocomplete="current-password"
-          placeholder="Tu PIN de acceso"
-          required
-        />
-        <p id="pin-error" class="helper-text error-text"></p>
-        <button id="pin-submit" type="submit" class="btn btn-primary">Desbloquear</button>
+      <div class="auth-tabs" role="tablist">
+        <button id="tab-login" type="button" class="auth-tab auth-tab-active" role="tab">Entrar</button>
+        <button id="tab-register" type="button" class="auth-tab" role="tab">Crear cuenta</button>
+      </div>
+
+      <form id="login-form" class="auth-form">
+        <label class="field-label" for="login-username">Usuario</label>
+        <input id="login-username" class="input mb-sm" autocomplete="username" placeholder="Ej: susana" required />
+        <label class="field-label" for="login-pin">PIN personal</label>
+        <input id="login-pin" class="input" type="password" autocomplete="current-password" placeholder="Tu PIN" required />
+        <p id="login-error" class="helper-text error-text"></p>
+        <button id="login-submit" type="submit" class="btn btn-primary">Entrar</button>
+      </form>
+
+      <form id="register-form" class="auth-form" hidden>
+        <p id="register-hint" class="helper-text mt-0 mb-sm">
+          Cada cuenta tiene su propio historial y objetivos personalizados.
+        </p>
+        <label class="field-label" for="reg-username">Nombre de usuario</label>
+        <input id="reg-username" class="input mb-sm" autocomplete="username" placeholder="Ej: susana, eliezer..." required />
+        <label class="field-label" for="reg-pin">Elige tu PIN (mín. 4 caracteres)</label>
+        <input id="reg-pin" class="input mb-sm" type="password" autocomplete="new-password" minlength="4" placeholder="Tu PIN personal" required />
+        <label class="field-label" for="reg-invite">Código de invitación</label>
+        <input id="reg-invite" class="input" type="password" placeholder="Código privado del grupo" required />
+        <p id="register-error" class="helper-text error-text"></p>
+        <button id="register-submit" type="submit" class="btn btn-primary">Crear cuenta</button>
       </form>
     </div>
   </section>
@@ -218,6 +231,63 @@
           </div>
         </div>
         <button type="submit" class="btn btn-primary">Guardar comida</button>
+      </form>
+    </details>
+
+    <details id="goals-details" class="card details-card">
+      <summary class="details-summary">Mis objetivos diarios (calcular con Gemini o ajustar a mano)</summary>
+
+      <div class="mt-md">
+        <p class="section-label">Asistente de objetivos · Gemini</p>
+        <textarea
+          id="goals-profile-input"
+          class="input textarea"
+          rows="2"
+          placeholder="Ej: Mujer, 165 cm, 107 kg, trabajo sentada, prediabetes, quiero perder peso sin ataques de gula"
+        ></textarea>
+        <button id="suggest-goals-btn" type="button" class="btn btn-secondary mt-sm">
+          Calcular objetivos con Gemini
+        </button>
+        <p id="goals-ai-status" class="helper-text"></p>
+        <div id="goals-ai-banner" class="alert-banner alert-green mt-sm" hidden>
+          <div id="goals-ai-explanation" class="alert-advice m-0"></div>
+        </div>
+      </div>
+
+      <form id="goals-form" class="manual-form">
+        <p class="section-label">Tus objetivos (editables a mano)</p>
+        <div class="form-grid">
+          <div>
+            <label class="field-label" for="goal-calories">Calorías / día (kcal)</label>
+            <input id="goal-calories" class="input" type="number" step="10" min="1000" max="5000" required />
+          </div>
+          <div>
+            <label class="field-label" for="goal-protein">Proteína / día (g)</label>
+            <input id="goal-protein" class="input" type="number" step="1" min="30" max="350" required />
+          </div>
+          <div>
+            <label class="field-label" for="goal-fat">Grasas / día (g)</label>
+            <input id="goal-fat" class="input" type="number" step="1" min="20" max="250" required />
+          </div>
+          <div>
+            <label class="field-label" for="goal-fiber">Fibra / día (g)</label>
+            <input id="goal-fiber" class="input" type="number" step="1" min="10" max="100" required />
+          </div>
+          <div>
+            <label class="field-label" for="goal-carbs">Carbs netos / día (g)</label>
+            <input id="goal-carbs" class="input" type="number" step="1" min="20" max="500" required />
+          </div>
+          <div>
+            <label class="field-label" for="goal-gl">Carga glucémica / día</label>
+            <input id="goal-gl" class="input" type="number" step="1" min="20" max="250" required />
+          </div>
+          <div class="span-2">
+            <label class="field-label" for="goal-meal-carbs">Límite carbs netos por comida (g)</label>
+            <input id="goal-meal-carbs" class="input" type="number" step="1" min="10" max="150" required />
+          </div>
+        </div>
+        <p id="goals-save-msg" class="helper-text"></p>
+        <button id="goals-save-btn" type="submit" class="btn btn-primary">Guardar mis objetivos</button>
       </form>
     </details>
   </main>

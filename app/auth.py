@@ -1,8 +1,9 @@
-"""Optional PIN authentication with HMAC-signed HttpOnly cookies and brute-force rate limiting."""
+"""Multi-user authentication with scrypt PIN hashing, HMAC-signed HttpOnly cookies, and rate limiting."""
 
 from collections import defaultdict, deque
 import hashlib
 import hmac
+import secrets
 import time
 
 from fastapi import Request
@@ -10,7 +11,7 @@ from fastapi import Request
 from app.config import settings
 
 SESSION_COOKIE_NAME = "diet_tracker_session"
-_TOKEN_CONTEXT = b"diet-tracker-session-v1"
+_TOKEN_CONTEXT = b"diet-tracker-multiuser-v1"
 LOGIN_MAX_ATTEMPTS = 5
 LOGIN_WINDOW_SECONDS = 300
 
@@ -68,38 +69,93 @@ def get_client_ip(request: Request) -> str:
     return "unknown"
 
 
-def _configured_pin() -> str:
-    return settings.app_access_pin.strip()
+def effective_invite_code() -> str:
+    """Return active invite code (falls back to APP_ACCESS_PIN for seamless upgrades)."""
+    return settings.invite_code.strip() or settings.app_access_pin.strip()
 
 
-def is_pin_required() -> bool:
-    """Return True when APP_ACCESS_PIN is configured."""
-    return bool(_configured_pin())
+def _signing_key() -> bytes:
+    raw = (
+        settings.session_secret.strip()
+        or settings.app_access_pin.strip()
+        or settings.invite_code.strip()
+        or "local-dev-insecure-key"
+    )
+    return hmac.new(raw.encode("utf-8"), _TOKEN_CONTEXT, hashlib.sha256).digest()
 
 
-def build_session_token(pin: str) -> str:
-    """Derive a deterministic HMAC-SHA256 session token (never stores raw PIN)."""
-    return hmac.new(pin.encode("utf-8"), _TOKEN_CONTEXT, hashlib.sha256).hexdigest()
+def is_auth_required() -> bool:
+    """Return True when private access protection is configured."""
+    return bool(effective_invite_code() or settings.session_secret.strip())
 
 
-def verify_pin(candidate: str) -> bool:
-    """Constant-time PIN comparison to prevent timing attacks."""
-    expected = _configured_pin()
+def verify_invite_code(candidate: str) -> bool:
+    """Constant-time validation of the invite code."""
+    expected = effective_invite_code()
     if not expected:
         return True
     return hmac.compare_digest(candidate.strip(), expected)
 
 
-def is_request_authenticated(request: Request) -> bool:
-    """Check whether the incoming request is authorized."""
-    expected_pin = _configured_pin()
-    if not expected_pin:
-        return True
-    cookie_value = request.cookies.get(SESSION_COOKIE_NAME, "")
-    if not cookie_value:
+def hash_pin(pin: str) -> str:
+    """Hash a user PIN with scrypt + random 16-byte salt (stdlib, zero external deps)."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.scrypt(
+        pin.strip().encode("utf-8"),
+        salt=salt.encode("ascii"),
+        n=16384,
+        r=8,
+        p=1,
+        dklen=32,
+    ).hex()
+    return f"scrypt${salt}${digest}"
+
+
+def verify_pin_hash(candidate: str, stored_hash: str) -> bool:
+    """Verify a candidate PIN against a stored scrypt hash in constant time."""
+    parts = stored_hash.split("$")
+    if len(parts) != 3 or parts[0] != "scrypt":
         return False
-    expected_token = build_session_token(expected_pin)
-    return hmac.compare_digest(cookie_value, expected_token)
+    _, salt, expected_hex = parts
+    digest = hashlib.scrypt(
+        candidate.strip().encode("utf-8"),
+        salt=salt.encode("ascii"),
+        n=16384,
+        r=8,
+        p=1,
+        dklen=32,
+    ).hex()
+    return hmac.compare_digest(digest, expected_hex)
+
+
+def build_user_session_cookie(user_id: int, username: str) -> str:
+    """Sign a compact session cookie identifying user_id and username."""
+    payload = f"{user_id}:{username}"
+    sig = hmac.new(_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}:{sig}"
+
+
+def parse_user_session_cookie(cookie_value: str) -> tuple[int, str] | None:
+    """Verify HMAC signature and return (user_id, username) or None."""
+    if not cookie_value:
+        return None
+    parts = cookie_value.split(":")
+    if len(parts) != 3:
+        return None
+    raw_id, username, provided_sig = parts
+    if not raw_id.isdigit() or not username:
+        return None
+    payload = f"{raw_id}:{username}"
+    expected_sig = hmac.new(_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(provided_sig, expected_sig):
+        return None
+    return int(raw_id), username
+
+
+def get_session_user(request: Request) -> tuple[int, str] | None:
+    """Extract authenticated (user_id, username) from request cookie."""
+    cookie_value = request.cookies.get(SESSION_COOKIE_NAME, "")
+    return parse_user_session_cookie(cookie_value)
 
 
 def is_https_request(request: Request) -> bool:

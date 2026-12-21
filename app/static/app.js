@@ -26,18 +26,56 @@
     applyTheme(current === 'dark' ? 'light' : 'dark');
   }
 
-  function showPinGate(message = '') {
-    $('app-main').hidden = true;
-    $('pin-gate').hidden = false;
-    $('pin-error').textContent = message;
-    $('pin-input').value = '';
-    $('pin-input').focus();
+  let currentAuthRequired = false;
+
+  function setAuthTab(mode) {
+    const isRegister = mode === 'register';
+    $('login-form').hidden = isRegister;
+    $('register-form').hidden = !isRegister;
+    $('tab-login').classList.toggle('auth-tab-active', !isRegister);
+    $('tab-register').classList.toggle('auth-tab-active', isRegister);
+    $('login-error').textContent = '';
+    $('register-error').textContent = '';
   }
 
-  function showAppMain() {
+  function showPinGate(message = '', preferRegister = false) {
+    $('app-main').hidden = true;
+    $('pin-gate').hidden = false;
+    $('logout-btn').hidden = true;
+    $('brand-sub').textContent = 'Control diario · Prediabetes';
+    setAuthTab(preferRegister ? 'register' : 'login');
+    if (message) {
+      $(preferRegister ? 'register-error' : 'login-error').textContent = message;
+    }
+  }
+
+  function showAppMain(username, authRequired) {
+    currentAuthRequired = Boolean(authRequired);
     $('pin-gate').hidden = true;
     $('app-main').hidden = false;
-    $('pin-error').textContent = '';
+    $('logout-btn').hidden = !currentAuthRequired;
+    $('brand-sub').textContent = username && username !== 'local'
+      ? `@${username} · Control diario`
+      : 'Control diario · Prediabetes';
+  }
+
+  function populateGoalsForm(goals) {
+    $('goal-calories').value = Math.round(goals.daily_calorie_limit);
+    $('goal-protein').value = goals.daily_protein_goal_g;
+    $('goal-fat').value = goals.daily_fat_limit_g;
+    $('goal-fiber').value = goals.daily_fiber_goal_g;
+    $('goal-carbs').value = goals.daily_carb_limit_g;
+    $('goal-gl').value = goals.daily_glycemic_load_limit;
+    $('goal-meal-carbs').value = goals.meal_carb_limit_g;
+  }
+
+  async function loadUserGoals() {
+    const res = await fetch('/api/v1/profile/goals');
+    if (!res.ok) return;
+    const profile = await res.json();
+    if (profile.goals) {
+      populateGoalsForm(profile.goals);
+    }
   }
 
   function todayIso() {
@@ -298,26 +336,124 @@
     refresh();
   }
 
-  async function handlePinSubmit(event) {
+  async function handleLoginSubmit(event) {
     event.preventDefault();
-    const pin = $('pin-input').value.trim();
-    const err = $('pin-error');
-    const btn = $('pin-submit');
-    if (!pin) return;
+    const username = $('login-username').value.trim();
+    const pin = $('login-pin').value.trim();
+    const err = $('login-error');
+    const btn = $('login-submit');
+    if (!username || !pin) return;
     err.textContent = '';
     btn.disabled = true;
     try {
       const res = await fetch('/api/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin }),
+        body: JSON.stringify({ username, pin }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        err.textContent = data.detail || 'Usuario o PIN incorrectos.';
+        return;
+      }
+      $('login-pin').value = '';
+      showAppMain(data.username, true);
+      if (data.goals) populateGoalsForm(data.goals);
+      await refresh();
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleRegisterSubmit(event) {
+    event.preventDefault();
+    const username = $('reg-username').value.trim();
+    const pin = $('reg-pin').value.trim();
+    const invite_code = $('reg-invite').value.trim();
+    const err = $('register-error');
+    const btn = $('register-submit');
+    if (!username || !pin) return;
+    err.textContent = '';
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/v1/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, pin, invite_code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        err.textContent = data.detail || 'No se pudo crear la cuenta.';
+        return;
+      }
+      $('reg-pin').value = '';
+      $('reg-invite').value = '';
+      showAppMain(data.username, true);
+      if (data.goals) populateGoalsForm(data.goals);
+      await refresh();
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleLogout() {
+    await fetch('/api/v1/auth/logout', { method: 'POST' });
+    showPinGate('', false);
+  }
+
+  async function handleSuggestGoals() {
+    const profile_description = $('goals-profile-input').value.trim();
+    const status = $('goals-ai-status');
+    const btn = $('suggest-goals-btn');
+    if (!profile_description) return;
+    status.textContent = 'Calculando objetivos personalizados con Gemini...';
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/v1/profile/suggest-goals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile_description }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        status.textContent = data.detail || 'No se pudieron calcular objetivos.';
+        return;
+      }
+      status.textContent = 'Objetivos propuestos rellenados abajo. Revisa y pulsa Guardar.';
+      $('goals-ai-explanation').textContent = data.explanation || '';
+      $('goals-ai-banner').hidden = !data.explanation;
+      if (data.goals) populateGoalsForm(data.goals);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleSaveGoals(event) {
+    event.preventDefault();
+    const msg = $('goals-save-msg');
+    const btn = $('goals-save-btn');
+    msg.textContent = '';
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/v1/profile/goals', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          daily_calorie_limit: parseFloat($('goal-calories').value),
+          daily_protein_goal_g: parseFloat($('goal-protein').value),
+          daily_fat_limit_g: parseFloat($('goal-fat').value),
+          daily_fiber_goal_g: parseFloat($('goal-fiber').value),
+          daily_carb_limit_g: parseFloat($('goal-carbs').value),
+          daily_glycemic_load_limit: parseFloat($('goal-gl').value),
+          meal_carb_limit_g: parseFloat($('goal-meal-carbs').value),
+        }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        err.textContent = data.detail || 'PIN incorrecto.';
+        msg.textContent = data.detail || 'Error al guardar objetivos.';
         return;
       }
-      showAppMain();
+      msg.textContent = 'Objetivos guardados y aplicados a tu panel.';
       await refresh();
     } finally {
       btn.disabled = false;
@@ -329,8 +465,14 @@
     $('target-date').value = todayIso();
 
     $('theme-toggle').addEventListener('click', toggleTheme);
+    $('logout-btn').addEventListener('click', handleLogout);
+    $('tab-login').addEventListener('click', () => setAuthTab('login'));
+    $('tab-register').addEventListener('click', () => setAuthTab('register'));
+    $('login-form').addEventListener('submit', handleLoginSubmit);
+    $('register-form').addEventListener('submit', handleRegisterSubmit);
+    $('suggest-goals-btn').addEventListener('click', handleSuggestGoals);
+    $('goals-form').addEventListener('submit', handleSaveGoals);
     $('target-date').addEventListener('change', refresh);
-    $('pin-form').addEventListener('submit', handlePinSubmit);
     $('analyze-btn').addEventListener('click', analyzeText);
     $('photo-input').addEventListener('change', analyzePhoto);
     $('save-analyzed-btn').addEventListener('click', saveAnalyzedMeal);
@@ -353,11 +495,17 @@
 
     const authRes = await fetch('/api/v1/auth/status');
     const auth = await authRes.json();
-    if (auth.pin_required && !auth.authenticated) {
-      showPinGate('');
+    if (auth.auth_required && !auth.authenticated) {
+      const firstSetup = !auth.has_users;
+      if (firstSetup) {
+        $('register-hint').textContent =
+          'Crea tu primera cuenta con tu código de invitación para heredar tus comidas anteriores.';
+      }
+      showPinGate('', firstSetup);
       return;
     }
-    showAppMain();
+    showAppMain(auth.username, auth.auth_required);
+    await loadUserGoals();
     refresh();
   }
 
