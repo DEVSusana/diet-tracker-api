@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from datetime import date, datetime, timezone
+import json
 from pathlib import Path
 import sqlite3
 from typing import Any
@@ -10,18 +11,62 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app.config import settings
-from app.models import DailySummary, MealCreate, MealResponse
+from app.models import DailySummary, IngredientBreakdown, MealCreate, MealResponse
 from app.repositories import MealRepository
 from app.services.nutrition import (
     compute_glycemic_load,
     compute_net_carbs,
+    evaluate_spike_alert,
     evaluate_traffic_light,
 )
+
+
+def _parse_ingredients(raw_json: Any) -> list[IngredientBreakdown]:
+    if not raw_json:
+        return []
+    try:
+        items = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(items, list):
+        return []
+    parsed: list[IngredientBreakdown] = []
+    for item in items:
+        if isinstance(item, dict) and item.get("name"):
+            try:
+                parsed.append(IngredientBreakdown.model_validate(item))
+            except ValueError:
+                continue
+    return parsed
+
+
+def _fallback_meal_alert(net_carbs_g: float, glycemic_index: float, glycemic_load: float) -> str:
+    _, _, msg = evaluate_spike_alert(
+        net_carbs_g=net_carbs_g,
+        glycemic_index=glycemic_index,
+        glycemic_load=glycemic_load,
+        meal_carb_limit_g=settings.meal_carb_limit_g,
+        remaining_daily_carbs_g=9999.0,
+        high_gi_threshold=settings.high_gi_threshold,
+    )
+    return msg
 
 
 def _row_to_meal(row: Mapping[str, Any]) -> MealResponse:
     eaten = row["eaten_date"]
     created = row["created_at"]
+    keys = row.keys()
+    alert_message = str(row["alert_message"]) if "alert_message" in keys and row["alert_message"] else ""
+    advice = str(row["advice"]) if "advice" in keys and row["advice"] else ""
+    ingredients_raw = row["ingredients_json"] if "ingredients_json" in keys else "[]"
+
+    if not alert_message:
+        alert_message = _fallback_meal_alert(
+            row["net_carbs_g"],
+            row["glycemic_index"],
+            row["glycemic_load"],
+        )
+
     return MealResponse(
         id=row["id"],
         name=row["name"],
@@ -38,7 +83,29 @@ def _row_to_meal(row: Mapping[str, Any]) -> MealResponse:
         source=row["source"],
         eaten_date=eaten if isinstance(eaten, date) else date.fromisoformat(str(eaten)),
         created_at=created if isinstance(created, datetime) else datetime.fromisoformat(str(created)),
+        alert_message=alert_message,
+        advice=advice,
+        ingredients=_parse_ingredients(ingredients_raw),
     )
+
+
+def _prepare_meal_record(meal: MealCreate) -> tuple[date, float, float, str, datetime, str, str, str]:
+    eaten = meal.eaten_date or date.today()
+    net_carbs = compute_net_carbs(meal.carbs_g, meal.fiber_g)
+    glycemic_load = compute_glycemic_load(net_carbs, meal.glycemic_index)
+    light, _, computed_alert = evaluate_spike_alert(
+        net_carbs_g=net_carbs,
+        glycemic_index=meal.glycemic_index,
+        glycemic_load=glycemic_load,
+        meal_carb_limit_g=settings.meal_carb_limit_g,
+        remaining_daily_carbs_g=9999.0,
+        high_gi_threshold=settings.high_gi_threshold,
+    )
+    alert_message = meal.alert_message.strip() or computed_alert
+    advice = meal.advice.strip()
+    ingredients_json = json.dumps([item.model_dump() for item in meal.ingredients], ensure_ascii=False)
+    created_at = datetime.now(timezone.utc)
+    return eaten, net_carbs, glycemic_load, light, created_at, alert_message, advice, ingredients_json
 
 
 def _build_daily_summary(target_date: date, meals: list[MealResponse]) -> DailySummary:
@@ -56,6 +123,7 @@ def _build_daily_summary(target_date: date, meals: list[MealResponse]) -> DailyS
     gl_light = evaluate_traffic_light(total_gl, settings.daily_glycemic_load_limit)
     severity = {"green": 0, "yellow": 1, "red": 2}
     overall = carb_light if severity[carb_light] >= severity[gl_light] else gl_light
+    calorie_light = evaluate_traffic_light(total_calories, settings.daily_calorie_limit)
 
     return DailySummary(
         target_date=target_date,
@@ -76,6 +144,7 @@ def _build_daily_summary(target_date: date, meals: list[MealResponse]) -> DailyS
         remaining_carbs_g=remaining,
         remaining_calories=remaining_kcal,
         traffic_light=overall,
+        calorie_traffic_light=calorie_light,
     )
 
 
@@ -96,7 +165,7 @@ class SQLiteMealRepository:
         return conn
 
     def init(self) -> None:
-        """Create the meals table if it does not already exist."""
+        """Create or migrate the meals table in SQLite."""
         with self._connect() as conn:
             conn.execute(
                 """
@@ -115,18 +184,26 @@ class SQLiteMealRepository:
                     traffic_light TEXT NOT NULL,
                     source TEXT NOT NULL,
                     eaten_date TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    alert_message TEXT NOT NULL DEFAULT '',
+                    advice TEXT NOT NULL DEFAULT '',
+                    ingredients_json TEXT NOT NULL DEFAULT '[]'
                 )
                 """
             )
+            existing = {row["name"] for row in conn.execute("PRAGMA table_info(meals)").fetchall()}
+            if "alert_message" not in existing:
+                conn.execute("ALTER TABLE meals ADD COLUMN alert_message TEXT NOT NULL DEFAULT ''")
+            if "advice" not in existing:
+                conn.execute("ALTER TABLE meals ADD COLUMN advice TEXT NOT NULL DEFAULT ''")
+            if "ingredients_json" not in existing:
+                conn.execute("ALTER TABLE meals ADD COLUMN ingredients_json TEXT NOT NULL DEFAULT '[]'")
 
     def create_meal(self, meal: MealCreate) -> MealResponse:
         """Persist a meal and return it with calculated glycemic metrics."""
-        eaten = meal.eaten_date or date.today()
-        net_carbs = compute_net_carbs(meal.carbs_g, meal.fiber_g)
-        glycemic_load = compute_glycemic_load(net_carbs, meal.glycemic_index)
-        light = evaluate_traffic_light(net_carbs, settings.meal_carb_limit_g)
-        created_at = datetime.now(timezone.utc)
+        eaten, net_carbs, glycemic_load, light, created_at, alert_message, advice, ingredients_json = (
+            _prepare_meal_record(meal)
+        )
 
         with self._connect() as conn:
             cursor = conn.execute(
@@ -134,8 +211,8 @@ class SQLiteMealRepository:
                 INSERT INTO meals (
                     name, grams, carbs_g, fiber_g, protein_g, fat_g, calories,
                     glycemic_index, net_carbs_g, glycemic_load, traffic_light,
-                    source, eaten_date, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source, eaten_date, created_at, alert_message, advice, ingredients_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     meal.name,
@@ -152,6 +229,9 @@ class SQLiteMealRepository:
                     meal.source,
                     eaten.isoformat(),
                     created_at.isoformat(),
+                    alert_message,
+                    advice,
+                    ingredients_json,
                 ),
             )
             row = conn.execute("SELECT * FROM meals WHERE id = ?", (cursor.lastrowid,)).fetchone()
@@ -190,7 +270,7 @@ class PostgresMealRepository:
         return psycopg.connect(self._database_url, row_factory=dict_row)
 
     def init(self) -> None:
-        """Create the meals table in PostgreSQL if it does not already exist."""
+        """Create or migrate the meals table in PostgreSQL."""
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -210,19 +290,23 @@ class PostgresMealRepository:
                         traffic_light TEXT NOT NULL,
                         source TEXT NOT NULL,
                         eaten_date TEXT NOT NULL,
-                        created_at TEXT NOT NULL
+                        created_at TEXT NOT NULL,
+                        alert_message TEXT NOT NULL DEFAULT '',
+                        advice TEXT NOT NULL DEFAULT '',
+                        ingredients_json TEXT NOT NULL DEFAULT '[]'
                     )
                     """
                 )
+                cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS alert_message TEXT NOT NULL DEFAULT ''")
+                cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS advice TEXT NOT NULL DEFAULT ''")
+                cur.execute("ALTER TABLE meals ADD COLUMN IF NOT EXISTS ingredients_json TEXT NOT NULL DEFAULT '[]'")
             conn.commit()
 
     def create_meal(self, meal: MealCreate) -> MealResponse:
         """Persist a meal in PostgreSQL and return it with calculated glycemic metrics."""
-        eaten = meal.eaten_date or date.today()
-        net_carbs = compute_net_carbs(meal.carbs_g, meal.fiber_g)
-        glycemic_load = compute_glycemic_load(net_carbs, meal.glycemic_index)
-        light = evaluate_traffic_light(net_carbs, settings.meal_carb_limit_g)
-        created_at = datetime.now(timezone.utc)
+        eaten, net_carbs, glycemic_load, light, created_at, alert_message, advice, ingredients_json = (
+            _prepare_meal_record(meal)
+        )
 
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -231,8 +315,8 @@ class PostgresMealRepository:
                     INSERT INTO meals (
                         name, grams, carbs_g, fiber_g, protein_g, fat_g, calories,
                         glycemic_index, net_carbs_g, glycemic_load, traffic_light,
-                        source, eaten_date, created_at
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        source, eaten_date, created_at, alert_message, advice, ingredients_json
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING *
                     """,
                     (
@@ -250,6 +334,9 @@ class PostgresMealRepository:
                         meal.source,
                         eaten.isoformat(),
                         created_at.isoformat(),
+                        alert_message,
+                        advice,
+                        ingredients_json,
                     ),
                 )
                 row = cur.fetchone()

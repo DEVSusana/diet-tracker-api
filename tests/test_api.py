@@ -85,6 +85,39 @@ def test_log_meal_and_daily_summary_traffic_light():
     assert summary["total_fiber_g"] == 4.0
     assert summary["remaining_calories"] == settings.daily_calorie_limit - 310.0
     assert summary["traffic_light"] == "green"
+    assert summary["calorie_traffic_light"] == "green"
+
+
+def test_meal_persists_alert_advice_and_ingredients_for_detail_view():
+    resp = client.post(
+        "/api/v1/meals",
+        json={
+            "name": "Desayuno con churros",
+            "grams": 160,
+            "carbs_g": 48.0,
+            "fiber_g": 3.0,
+            "protein_g": 10.0,
+            "fat_g": 14.0,
+            "calories": 380,
+            "glycemic_index": 76,
+            "source": "ai_text",
+            "alert_message": "Riesgo alto de pico de azúcar por IG alto (76).",
+            "advice": "Camina 15 minutos después de desayunar.",
+            "ingredients": [
+                {"name": "Churros", "grams": 80, "carbs_g": 36.0, "fiber_g": 1.0, "glycemic_index": 80},
+            ],
+        },
+    )
+    assert resp.status_code == 201
+    created = resp.json()
+    assert created["traffic_light"] == "red"
+    assert "pico de azúcar" in created["alert_message"]
+    assert created["advice"] == "Camina 15 minutos después de desayunar."
+    assert len(created["ingredients"]) == 1
+
+    listed = client.get("/api/v1/meals").json()
+    assert listed[0]["alert_message"] == created["alert_message"]
+    assert listed[0]["ingredients"][0]["name"] == "Churros"
 
 
 def test_analyze_text_triggers_glucose_spike_alert_for_pan_cristal():

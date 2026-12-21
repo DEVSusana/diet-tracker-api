@@ -19,3 +19,5 @@ jobs:
       # Switch to 'arc-devops-lab' after running devops-platform-config/runners/install-arc.sh
       runs_on: ubuntu-latest
       push_image: true
+    secrets:
+      DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}

@@ -1,7 +1,9 @@
 /* Diet Tracker PWA client logic — zero inline JS, strict CSP compatible */
 (() => {
   const THEME_KEY = 'devsusana:dietTheme';
-  const LABELS = { green: 'En objetivo', yellow: 'Cerca del límite', red: 'Límite superado' };
+  const GLYCEMIC_LABELS = { green: 'Glucemia OK', yellow: 'Cerca del límite', red: 'Límite superado' };
+  const CALORIE_LABELS = { green: 'Calorías OK', yellow: 'Cerca del límite', red: 'Calorías superadas' };
+  const MEAL_LABELS = { green: 'Bajo impacto', yellow: 'Impacto medio', red: 'Riesgo pico' };
   const COLORS = { green: 'var(--status-green)', yellow: 'var(--status-yellow)', red: 'var(--status-red)' };
   let lastAnalysis = null;
 
@@ -68,7 +70,7 @@
 
     const pill = $('daily-light');
     pill.className = `status-pill status-${sum.traffic_light}`;
-    $('daily-light-text').textContent = LABELS[sum.traffic_light] || sum.traffic_light;
+    $('daily-light-text').textContent = GLYCEMIC_LABELS[sum.traffic_light] || sum.traffic_light;
 
     $('metric-net-carbs').textContent = `${sum.total_net_carbs_g} / ${sum.daily_carb_limit_g} g`;
     $('metric-gl').textContent = `${sum.total_glycemic_load} / ${sum.daily_glycemic_load_limit}`;
@@ -78,6 +80,11 @@
     const bar = $('carb-progress');
     bar.style.width = `${pct}%`;
     bar.style.backgroundColor = COLORS[sum.traffic_light] || COLORS.green;
+
+    const calLight = sum.calorie_traffic_light || 'green';
+    const calPill = $('cal-light');
+    calPill.className = `status-pill status-${calLight}`;
+    $('cal-light-text').textContent = CALORIE_LABELS[calLight] || calLight;
 
     $('metric-calories').textContent = `${Math.round(sum.total_calories)} / ${Math.round(sum.daily_calorie_limit)}`;
     const calRem = Math.round(sum.remaining_calories);
@@ -91,7 +98,7 @@
     const calBar = $('cal-progress');
     calBar.style.width = `${calPct}%`;
     calBar.style.backgroundColor =
-      calRem < 0 ? COLORS.red : calPct >= 85 ? COLORS.yellow : 'var(--accent)';
+      calRem < 0 ? COLORS.red : calPct >= 75 ? COLORS.yellow : 'var(--accent)';
 
     const list = $('meals-list');
     if (!meals.length) {
@@ -99,19 +106,40 @@
       return;
     }
 
-    list.innerHTML = meals.map((m) => `
-      <div class="meal-item">
-        <div>
-          <div class="meal-name">${escapeHtml(m.name)}</div>
-          <div class="meal-meta">${m.grams} g · ${Math.round(m.calories)} kcal · Netos ${m.net_carbs_g} g · IG ${m.glycemic_index} · CG ${m.glycemic_load}</div>
-          <div class="meal-meta">Prot ${m.protein_g} g · Grasas ${m.fat_g} g · Fibra ${m.fiber_g} g</div>
-        </div>
-        <div class="meal-actions">
-          <span class="status-pill status-${m.traffic_light}"><span class="status-dot"></span>${m.traffic_light}</span>
-          <button type="button" class="btn btn-ghost delete-meal-btn" data-meal-id="${m.id}" aria-label="Eliminar">✕</button>
-        </div>
-      </div>
-    `).join('');
+    list.innerHTML = meals.map((m) => {
+      const mealLabel = MEAL_LABELS[m.traffic_light] || m.traffic_light;
+      const ingredientsHtml = (m.ingredients || []).length
+        ? `<div class="ingredients-list">${m.ingredients.map((i) =>
+            `<div class="ingredient-row"><span>${escapeHtml(i.name)} (${i.grams} g)</span><span class="meal-meta">Carbs ${i.carbs_g} g · IG ${i.glycemic_index}</span></div>`
+          ).join('')}</div>`
+        : '';
+      const adviceHtml = m.advice ? `<div class="alert-advice">${escapeHtml(m.advice)}</div>` : '';
+      return `
+        <details class="meal-item">
+          <summary class="meal-summary">
+            <div>
+              <div class="meal-name">${escapeHtml(m.name)}</div>
+              <div class="meal-meta">${m.grams} g · ${Math.round(m.calories)} kcal · Netos ${m.net_carbs_g} g · IG ${m.glycemic_index} · CG ${m.glycemic_load}</div>
+              <div class="meal-tap-hint">Pulsa para ver el detalle</div>
+            </div>
+            <div class="meal-actions">
+              <span class="status-pill status-${m.traffic_light}"><span class="status-dot"></span>${escapeHtml(mealLabel)}</span>
+              <button type="button" class="btn btn-ghost delete-meal-btn" data-meal-id="${m.id}" aria-label="Eliminar">✕</button>
+            </div>
+          </summary>
+          <div class="meal-detail">
+            <div class="alert-banner alert-${m.traffic_light}">
+              <div class="alert-title">${escapeHtml(m.alert_message || mealLabel)}</div>
+              ${adviceHtml}
+            </div>
+            <div class="meal-meta">
+              Carbs totales ${m.carbs_g} g (netos ${m.net_carbs_g} g) · Fibra ${m.fiber_g} g · Prot ${m.protein_g} g · Grasas ${m.fat_g} g · ${Math.round(m.calories)} kcal
+            </div>
+            ${ingredientsHtml}
+          </div>
+        </details>
+      `;
+    }).join('');
   }
 
   function renderAnalysis(data) {
@@ -196,6 +224,9 @@
         glycemic_index: lastAnalysis.glycemic_index,
         source: lastAnalysis.source,
         eaten_date: selectedDate(),
+        alert_message: lastAnalysis.alert_message || '',
+        advice: lastAnalysis.advice || '',
+        ingredients: lastAnalysis.ingredients || [],
       }),
     });
     $('meal-description').value = '';
@@ -310,6 +341,8 @@
     $('meals-list').addEventListener('click', async (event) => {
       const btn = event.target.closest('.delete-meal-btn');
       if (!btn) return;
+      event.preventDefault();
+      event.stopPropagation();
       await fetch(`/api/v1/meals/${btn.dataset.mealId}`, { method: 'DELETE' });
       refresh();
     });

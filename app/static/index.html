@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.5.0" />
-  <script src="/static/app.js?v=0.5.0" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=0.6.0" />
+  <script src="/static/app.js?v=0.6.0" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -53,13 +53,15 @@
           <p class="section-label">Resumen diario</p>
           <h2 class="card-title">Glucemia y dieta</h2>
         </div>
-        <div class="header-controls">
-          <input id="target-date" class="date-input" type="date" aria-label="Fecha del resumen" />
-          <span id="daily-light" class="status-pill status-green">
-            <span class="status-dot"></span>
-            <span id="daily-light-text">En objetivo</span>
-          </span>
-        </div>
+        <input id="target-date" class="date-input" type="date" aria-label="Fecha del resumen" />
+      </div>
+
+      <div class="subsection-header">
+        <p class="section-label m-0">Control glucémico · Carbs netos + CG</p>
+        <span id="daily-light" class="status-pill status-green">
+          <span class="status-dot"></span>
+          <span id="daily-light-text">Glucemia OK</span>
+        </span>
       </div>
 
       <div class="metrics-grid">
@@ -81,7 +83,14 @@
         <div id="carb-progress" class="progress-fill"></div>
       </div>
 
-      <p class="section-label mt-md">Calorías y macros</p>
+      <div class="subsection-header mt-md">
+        <p class="section-label m-0">Calorías y macros · Dieta</p>
+        <span id="cal-light" class="status-pill status-green">
+          <span class="status-dot"></span>
+          <span id="cal-light-text">Calorías OK</span>
+        </span>
+      </div>
+
       <div class="macros-grid">
         <div class="metric-box">
           <div id="metric-calories" class="metric-value">0 / 1750</div>

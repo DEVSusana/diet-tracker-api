@@ -9,6 +9,16 @@ TrafficLight = Literal["green", "yellow", "red"]
 SpikeRisk = Literal["low", "moderate", "high"]
 
 
+class IngredientBreakdown(BaseModel):
+    """Estimated nutritional breakdown for a single ingredient in a dish."""
+
+    name: str
+    grams: float = Field(..., ge=0, le=5000)
+    carbs_g: float = Field(..., ge=0, le=500)
+    fiber_g: float = Field(default=0.0, ge=0, le=200)
+    glycemic_index: float = Field(default=50.0, ge=0, le=100)
+
+
 class MealCreate(BaseModel):
     """Payload to log a meal."""
 
@@ -22,6 +32,9 @@ class MealCreate(BaseModel):
     glycemic_index: float = Field(default=50.0, ge=0, le=100)
     source: Literal["manual", "barcode", "ai_photo", "ai_text"] = "manual"
     eaten_date: Optional[date] = None
+    alert_message: str = Field(default="", max_length=500)
+    advice: str = Field(default="", max_length=500)
+    ingredients: list[IngredientBreakdown] = Field(default_factory=list)
 
 
 class MealResponse(MealCreate):
@@ -33,16 +46,6 @@ class MealResponse(MealCreate):
     glycemic_load: float
     traffic_light: TrafficLight
     created_at: datetime
-
-
-class IngredientBreakdown(BaseModel):
-    """Estimated nutritional breakdown for a single ingredient in a dish."""
-
-    name: str
-    grams: float = Field(..., ge=0, le=5000)
-    carbs_g: float = Field(..., ge=0, le=500)
-    fiber_g: float = Field(default=0.0, ge=0, le=200)
-    glycemic_index: float = Field(default=50.0, ge=0, le=100)
 
 
 class MealAnalyzeRequest(BaseModel):
@@ -93,6 +96,7 @@ class DailySummary(BaseModel):
     remaining_carbs_g: float
     remaining_calories: float
     traffic_light: TrafficLight
+    calorie_traffic_light: TrafficLight
 
 
 class BarcodeProduct(BaseModel):
