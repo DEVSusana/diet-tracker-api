@@ -502,8 +502,11 @@ html, body {
   font-size: 0.75rem;
 }
 
-[data-theme="dark"] .date-input::-webkit-calendar-picker-indicator {
-  filter: invert(0.85);
+[data-theme="dark"] .date-input {
+  color-scheme: dark;
+}
+
+.date-input::-webkit-calendar-picker-indicator {
   cursor: pointer;
 }
 
