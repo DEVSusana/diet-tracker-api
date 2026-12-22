@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from datetime import date
+import logging
 from pathlib import Path
 import re
 
@@ -52,6 +53,18 @@ STATIC_DIR = Path(__file__).parent / "static"
 BARCODE_PATTERN = re.compile(r"^\d{8,14}$")
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB upload cap (OWASP API4)
+logger = logging.getLogger(__name__)
+
+
+def _has_valid_image_magic_bytes(data: bytes, content_type: str) -> bool:
+    """Verify binary file signature matches the declared image MIME type."""
+    if content_type == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if content_type == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if content_type == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
 
 PWA_CSP = (
     "default-src 'self'; "
@@ -215,8 +228,8 @@ def auth_register(
     repo: MealRepository = Depends(get_meal_repository),
 ) -> UserProfile:
     """Create a private user account protected by an invite code."""
-    client_ip = get_client_ip(request)
-    retry_after = login_rate_limiter.retry_after_seconds(client_ip)
+    ip_key = f"ip:{get_client_ip(request)}"
+    retry_after = login_rate_limiter.retry_after_seconds(ip_key)
     if retry_after > 0:
         raise HTTPException(
             status_code=429,
@@ -225,7 +238,7 @@ def auth_register(
         )
 
     if is_auth_required() and not verify_invite_code(payload.invite_code):
-        login_rate_limiter.record_failure(client_ip)
+        login_rate_limiter.record_failure(ip_key)
         raise HTTPException(status_code=403, detail="Código de invitación incorrecto.")
 
     clean_username = payload.username.strip().lower()
@@ -233,7 +246,7 @@ def auth_register(
         raise HTTPException(status_code=409, detail="Ese nombre de usuario ya existe.")
 
     user = repo.create_user(clean_username, hash_pin(payload.pin))
-    login_rate_limiter.reset(client_ip)
+    login_rate_limiter.reset(ip_key)
     _set_session_cookie(response, request, user)
     return user
 
@@ -246,8 +259,12 @@ def auth_login(
     repo: MealRepository = Depends(get_meal_repository),
 ) -> UserProfile:
     """Authenticate an existing user with username + PIN and set an HttpOnly cookie."""
-    client_ip = get_client_ip(request)
-    retry_after = login_rate_limiter.retry_after_seconds(client_ip)
+    ip_key = f"ip:{get_client_ip(request)}"
+    user_key = f"user:{payload.username.strip().lower()}"
+    retry_after = max(
+        login_rate_limiter.retry_after_seconds(ip_key),
+        login_rate_limiter.retry_after_seconds(user_key),
+    )
     if retry_after > 0:
         raise HTTPException(
             status_code=429,
@@ -257,11 +274,13 @@ def auth_login(
 
     record = repo.get_user_auth_by_username(payload.username)
     if record is None or not verify_pin_hash(payload.pin, record[1]):
-        login_rate_limiter.record_failure(client_ip)
+        login_rate_limiter.record_failure(ip_key)
+        login_rate_limiter.record_failure(user_key)
         raise HTTPException(status_code=401, detail="Usuario o PIN incorrectos.")
 
     user = record[0]
-    login_rate_limiter.reset(client_ip)
+    login_rate_limiter.reset(ip_key)
+    login_rate_limiter.reset(user_key)
     _set_session_cookie(response, request, user)
     return user
 
@@ -300,7 +319,11 @@ async def suggest_profile_goals(
     except GeminiNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"Error al calcular objetivos con Gemini: {exc}") from exc
+        logger.warning("Gemini goal suggestion failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudieron calcular los objetivos con el servicio de IA. Inténtalo de nuevo.",
+        ) from exc
 
 
 @app.post("/api/v1/meals/analyze", response_model=MealAnalysisResponse, tags=["ai"])
@@ -323,7 +346,11 @@ async def analyze_meal_from_text(
     except NotFoodInputError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"Error al analizar con Gemini: {exc}") from exc
+        logger.warning("Gemini text analysis failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo analizar la comida con el servicio de IA. Inténtalo de nuevo.",
+        ) from exc
 
 
 @app.post("/api/v1/meals/analyze-photo", response_model=MealAnalysisResponse, tags=["ai"])
@@ -345,6 +372,11 @@ async def analyze_meal_from_photo(
         raise HTTPException(status_code=400, detail="La imagen está vacía.")
     if len(image_bytes) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="La imagen supera el límite de 5 MB.")
+    if not _has_valid_image_magic_bytes(image_bytes, photo.content_type):
+        raise HTTPException(
+            status_code=400,
+            detail="El contenido del archivo no corresponde a una imagen JPEG, PNG o WebP válida.",
+        )
 
     summary = repo.get_daily_summary(current_user.id, date.today())
     try:
@@ -361,7 +393,11 @@ async def analyze_meal_from_photo(
     except NotFoodInputError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"Error al analizar la foto: {exc}") from exc
+        logger.warning("Gemini photo analysis failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail="No se pudo analizar la foto con el servicio de IA. Inténtalo de nuevo.",
+        ) from exc
 
 
 @app.post("/api/v1/meals", response_model=MealResponse, status_code=201, tags=["meals"])

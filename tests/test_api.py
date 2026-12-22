@@ -7,7 +7,13 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from app.auth import LOGIN_MAX_ATTEMPTS, SESSION_COOKIE_NAME, login_rate_limiter
+from app.auth import (
+    LOGIN_MAX_ATTEMPTS,
+    SESSION_COOKIE_NAME,
+    build_user_session_cookie,
+    login_rate_limiter,
+    parse_user_session_cookie,
+)
 from app.config import settings
 from app.database import PostgresMealRepository, SQLiteMealRepository, get_meal_repository
 from app.main import app
@@ -378,3 +384,64 @@ def test_analyze_text_rejects_non_food_input_without_hallucinating():
         )
     assert resp.status_code == 400
     assert "no parece una comida" in resp.json()["detail"].lower()
+
+
+def test_expired_session_cookie_is_rejected():
+    settings.invite_code = "EXP-TEST"
+    expired_token = build_user_session_cookie(1, "susana", ttl_seconds=-10)
+    assert parse_user_session_cookie(expired_token) is None
+
+    valid_token = build_user_session_cookie(1, "susana", ttl_seconds=3600)
+    assert parse_user_session_cookie(valid_token) == (1, "susana")
+
+    client.cookies.set(SESSION_COOKIE_NAME, expired_token)
+    assert client.get("/api/v1/summary").status_code == 401
+
+
+def test_login_rate_limit_blocks_xff_spoofing_and_distributed_ip_brute_force():
+    settings.invite_code = "SECRET-INV"
+    client.post(
+        "/api/v1/auth/register",
+        json={"username": "susana", "pin": "482910", "invite_code": "SECRET-INV"},
+    )
+    client.post("/api/v1/auth/logout")
+
+    # Attacker rotates spoofed leftmost X-Forwarded-For IP on every request
+    for i in range(LOGIN_MAX_ATTEMPTS):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"username": "susana", "pin": "000000"},
+            headers={"X-Forwarded-For": f"198.51.100.{i + 1}, 203.0.113.10"},
+        )
+        assert resp.status_code == 401
+
+    # Even with a brand new IP, per-username rate limit still blocks brute force
+    blocked = client.post(
+        "/api/v1/auth/login",
+        json={"username": "susana", "pin": "482910"},
+        headers={"X-Forwarded-For": "198.51.100.99"},
+    )
+    assert blocked.status_code == 429
+    assert int(blocked.headers["retry-after"]) > 0
+
+
+def test_analyze_photo_rejects_spoofed_content_type_invalid_magic_bytes():
+    resp = client.post(
+        "/api/v1/meals/analyze-photo",
+        files={"photo": ("fake.jpg", b"<html><script>alert(1)</script></html>", "image/jpeg")},
+    )
+    assert resp.status_code == 400
+    assert "no corresponde" in resp.json()["detail"].lower()
+
+
+def test_gemini_502_does_not_leak_internal_exception_details():
+    with patch(
+        "app.main.analyze_meal_text",
+        new=AsyncMock(side_effect=httpx.ConnectError("secret-internal-host.local:8443 refused")),
+    ):
+        resp = client.post(
+            "/api/v1/meals/analyze",
+            json={"description": "ensalada mixta"},
+        )
+    assert resp.status_code == 502
+    assert "secret-internal-host" not in resp.json()["detail"]

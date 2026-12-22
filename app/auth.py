@@ -60,10 +60,16 @@ login_rate_limiter = LoginRateLimiter()
 
 
 def get_client_ip(request: Request) -> str:
-    """Extract client IP respecting reverse-proxy X-Forwarded-For (Render/Ingress)."""
+    """Extract client IP using the rightmost X-Forwarded-For hop added by the trusted reverse proxy.
+
+    Using the rightmost hop (rather than the spoofable leftmost value) prevents clients
+    from bypassing rate limiting by injecting arbitrary X-Forwarded-For headers.
+    """
     forwarded = request.headers.get("x-forwarded-for", "")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        if hops:
+            return hops[-1]
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -128,24 +134,32 @@ def verify_pin_hash(candidate: str, stored_hash: str) -> bool:
     return hmac.compare_digest(digest, expected_hex)
 
 
-def build_user_session_cookie(user_id: int, username: str) -> str:
-    """Sign a compact session cookie identifying user_id and username."""
-    payload = f"{user_id}:{username}"
+def build_user_session_cookie(
+    user_id: int,
+    username: str,
+    ttl_seconds: int | None = None,
+) -> str:
+    """Sign a compact session cookie identifying user_id, username, and expiration timestamp."""
+    ttl = ttl_seconds if ttl_seconds is not None else settings.session_cookie_max_age_days * 86400
+    exp = int(time.time()) + ttl
+    payload = f"{user_id}:{username}:{exp}"
     sig = hmac.new(_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}:{sig}"
 
 
 def parse_user_session_cookie(cookie_value: str) -> tuple[int, str] | None:
-    """Verify HMAC signature and return (user_id, username) or None."""
+    """Verify HMAC signature and server-side expiration, returning (user_id, username) or None."""
     if not cookie_value:
         return None
     parts = cookie_value.split(":")
-    if len(parts) != 3:
+    if len(parts) != 4:
         return None
-    raw_id, username, provided_sig = parts
-    if not raw_id.isdigit() or not username:
+    raw_id, username, raw_exp, provided_sig = parts
+    if not raw_id.isdigit() or not username or not raw_exp.isdigit():
         return None
-    payload = f"{raw_id}:{username}"
+    if int(raw_exp) <= int(time.time()):
+        return None
+    payload = f"{raw_id}:{username}:{raw_exp}"
     expected_sig = hmac.new(_signing_key(), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(provided_sig, expected_sig):
         return None
