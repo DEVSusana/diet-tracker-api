@@ -1,7 +1,8 @@
 """Zero-dependency pure-Python PDF 1.4 generator for clinical & LLM-friendly diet reports."""
 
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import zlib
 
 from app.database import _build_daily_summary
@@ -347,6 +348,26 @@ def _fmt_num(val: float) -> str:
     return f"{rounded:.1f}"
 
 
+def _last_sunday(year: int, month: int) -> date:
+    """Return the last Sunday of the given month (EU DST rule)."""
+    next_month = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    last_day = next_month - timedelta(days=1)
+    offset = (last_day.weekday() + 1) % 7  # Sunday -> 0
+    return last_day - timedelta(days=offset)
+
+
+def _to_madrid_time(dt: datetime) -> datetime:
+    """Convert a datetime to Europe/Madrid local time, with stdlib CET/CEST fallback."""
+    utc_dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    try:
+        return utc_dt.astimezone(ZoneInfo("Europe/Madrid"))
+    except ZoneInfoNotFoundError:
+        dst_start = datetime.combine(_last_sunday(utc_dt.year, 3), datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=1)
+        dst_end = datetime.combine(_last_sunday(utc_dt.year, 10), datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=1)
+        offset_hours = 2 if dst_start <= utc_dt < dst_end else 1
+        return utc_dt.astimezone(timezone(timedelta(hours=offset_hours)))
+
+
 def generate_diet_report_pdf(
     user: UserProfile,
     meals: list[MealResponse],
@@ -357,7 +378,9 @@ def generate_diet_report_pdf(
     canvas = _PdfCanvas()
     goals = user.goals
     profile_label = PROFILE_LABELS.get(goals.health_profile, goals.health_profile)
-    generated_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    now_local = _to_madrid_time(datetime.now(timezone.utc))
+    generated_str = now_local.strftime("%Y-%m-%d %H:%M")
+    today_local = now_local.date()
     period_str = (
         start_date.isoformat()
         if start_date == end_date
@@ -451,18 +474,23 @@ def generate_diet_report_pdf(
         )
         return canvas.render_bytes()
 
-    # Period summary box
+    # Period summary box (exclude partial current day from multi-day averages)
     day_summaries = [_build_daily_summary(day, by_day[day], goals) for day in sorted_days]
+    closed_summaries = [s for s in day_summaries if s.target_date < today_local]
+    excluded_today = len(closed_summaries) > 0 and len(closed_summaries) < len(day_summaries)
+    avg_source = closed_summaries if excluded_today else day_summaries
     num_days = len(day_summaries)
-    avg_cal = sum(s.total_calories for s in day_summaries) / num_days
-    avg_carbs = sum(s.total_carbs_g for s in day_summaries) / num_days
-    avg_net_carbs = sum(s.total_net_carbs_g for s in day_summaries) / num_days
-    avg_fiber = sum(s.total_fiber_g for s in day_summaries) / num_days
-    avg_prot = sum(s.total_protein_g for s in day_summaries) / num_days
-    avg_fat = sum(s.total_fat_g for s in day_summaries) / num_days
-    avg_gl = sum(s.total_glycemic_load for s in day_summaries) / num_days
-    days_over_gluc = sum(1 for s in day_summaries if s.traffic_light == "red")
-    days_over_cal = sum(1 for s in day_summaries if s.calorie_traffic_light == "red")
+    avg_days = len(avg_source)
+
+    avg_cal = sum(s.total_calories for s in avg_source) / avg_days
+    avg_carbs = sum(s.total_carbs_g for s in avg_source) / avg_days
+    avg_net_carbs = sum(s.total_net_carbs_g for s in avg_source) / avg_days
+    avg_fiber = sum(s.total_fiber_g for s in avg_source) / avg_days
+    avg_prot = sum(s.total_protein_g for s in avg_source) / avg_days
+    avg_fat = sum(s.total_fat_g for s in avg_source) / avg_days
+    avg_gl = sum(s.total_glycemic_load for s in avg_source) / avg_days
+    days_over_gluc = sum(1 for s in avg_source if s.traffic_light == "red")
+    days_over_cal = sum(1 for s in avg_source if s.calorie_traffic_light == "red")
 
     summary_h = 54.0
     summary_bottom = canvas.y - summary_h
@@ -474,19 +502,24 @@ def generate_diet_report_pdf(
         fill_rgb=COLOR_ACCENT_BG,
         stroke_rgb=COLOR_BORDER,
     )
+    summary_header = (
+        f"RESUMEN DEL PERIODO ({num_days} {'día' if num_days == 1 else 'días'} con registros · {len(meals)} comidas"
+        + (f" · media sobre {avg_days} días cerrados, excl. hoy)" if excluded_today else ")")
+    )
     canvas.draw_text(
         MARGIN_X + 10.0,
         summary_bottom + summary_h - 14.0,
-        f"RESUMEN DEL PERIODO ({num_days} {'día' if num_days == 1 else 'días'} con registros · {len(meals)} comidas)",
+        summary_header,
         size=8.0,
         bold=True,
         rgb=COLOR_ACCENT,
     )
+    avg_prefix = "Media días cerrados" if excluded_today else ("Total del día" if avg_days == 1 else "Media diaria")
     canvas.draw_text(
         MARGIN_X + 10.0,
         summary_bottom + 24.0,
         (
-            f"Media diaria: {_fmt_num(avg_cal)} kcal  |  "
+            f"{avg_prefix}: {_fmt_num(avg_cal)} kcal  |  "
             f"Carbs totales {_fmt_num(avg_carbs)} g (netos {_fmt_num(avg_net_carbs)} g)  |  "
             f"Fibra {_fmt_num(avg_fiber)} g  |  CG {_fmt_num(avg_gl)}"
         ),
@@ -498,8 +531,8 @@ def generate_diet_report_pdf(
         summary_bottom + 10.0,
         (
             f"Proteína {_fmt_num(avg_prot)} g  |  Grasas {_fmt_num(avg_fat)} g  |  "
-            f"Días sobre límite glucemia: {days_over_gluc}/{num_days}  |  "
-            f"Días sobre límite calorías: {days_over_cal}/{num_days}"
+            f"Días sobre límite glucemia: {days_over_gluc}/{avg_days}  |  "
+            f"Días sobre límite calorías: {days_over_cal}/{avg_days}"
         ),
         size=8.6,
         rgb=COLOR_INK,
@@ -548,13 +581,13 @@ def generate_diet_report_pdf(
             src_label = SOURCE_LABELS.get(meal.source, meal.source)
             light_label = MEAL_LIGHT_LABELS.get(meal.traffic_light, meal.traffic_light)
             light_color = TRAFFIC_COLORS.get(meal.traffic_light, COLOR_INK)
-            time_str = meal.created_at.strftime("%H:%M")
+            time_str = _to_madrid_time(meal.created_at).strftime("%H:%M")
 
             # Meal title + badge
             badge_text = f"[{light_label}]"
             badge_w = _estimate_text_width(badge_text, 8.2, bold=True)
             title_max_w = CONTENT_WIDTH - badge_w - 16.0
-            title_lines = _wrap_text(f"{meal.name}  ({src_label}, {time_str} UTC)", title_max_w, 9.5, bold=True)
+            title_lines = _wrap_text(f"{meal.name}  ({src_label}, {time_str})", title_max_w, 9.5, bold=True)
             for idx_line, tline in enumerate(title_lines):
                 canvas.ensure_space(13.0)
                 canvas.draw_text(MARGIN_X + 4.0, canvas.y, tline, size=9.5, bold=True, rgb=COLOR_INK)
@@ -603,9 +636,15 @@ def generate_diet_report_pdf(
                 )
                 canvas.advance(11.0)
                 for ing in meal.ingredients:
+                    extra_macros = ""
+                    if ing.calories > 0 or ing.protein_g > 0 or ing.fat_g > 0:
+                        extra_macros = (
+                            f"{_fmt_num(ing.calories)} kcal, "
+                            f"Prot {_fmt_num(ing.protein_g)} g, Grasas {_fmt_num(ing.fat_g)} g, "
+                        )
                     ing_line = (
                         f"- {ing.name}: {_fmt_num(ing.grams)} g  "
-                        f"(Carbs {_fmt_num(ing.carbs_g)} g, Fibra {_fmt_num(ing.fiber_g)} g, IG {_fmt_num(ing.glycemic_index)})"
+                        f"({extra_macros}Carbs {_fmt_num(ing.carbs_g)} g, Fibra {_fmt_num(ing.fiber_g)} g, IG {_fmt_num(ing.glycemic_index)})"
                     )
                     canvas.draw_wrapped(
                         ing_line,

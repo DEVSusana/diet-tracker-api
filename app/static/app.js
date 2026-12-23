@@ -12,6 +12,8 @@
   };
   const COLORS = { green: 'var(--status-green)', yellow: 'var(--status-yellow)', red: 'var(--status-red)' };
   let lastAnalysis = null;
+  let baseAnalysisIngredients = [];
+  let currentMealCarbLimit = 40;
   let currentUsername = '';
 
   const $ = (id) => document.getElementById(id);
@@ -86,6 +88,9 @@
   function populateGoalsForm(goals) {
     if (goals.health_profile) {
       $('goal-health-profile').value = goals.health_profile;
+    }
+    if (typeof goals.meal_carb_limit_g === 'number') {
+      currentMealCarbLimit = goals.meal_carb_limit_g;
     }
     $('goal-calories').value = Math.round(goals.daily_calorie_limit);
     $('goal-protein').value = goals.daily_protein_goal_g;
@@ -252,9 +257,10 @@
     list.innerHTML = meals.map((m) => {
       const mealLabel = MEAL_LABELS[m.traffic_light] || m.traffic_light;
       const ingredientsHtml = (m.ingredients || []).length
-        ? `<div class="ingredients-list">${m.ingredients.map((i) =>
-            `<div class="ingredient-row"><span>${escapeHtml(i.name)} (${i.grams} g)</span><span class="meal-meta">Carbs ${i.carbs_g} g · IG ${i.glycemic_index}</span></div>`
-          ).join('')}</div>`
+        ? `<div class="ingredients-list">${m.ingredients.map((i) => {
+            const kcalPart = i.calories > 0 ? `${Math.round(i.calories)} kcal · ` : '';
+            return `<div class="ingredient-row"><span>${escapeHtml(i.name)} (${i.grams} g)</span><span class="meal-meta">${kcalPart}Carbs ${i.carbs_g} g · IG ${i.glycemic_index}</span></div>`;
+          }).join('')}</div>`
         : '';
       const adviceHtml = m.advice ? `<div class="alert-advice">${escapeHtml(m.advice)}</div>` : '';
       return `
@@ -285,10 +291,13 @@
     }).join('');
   }
 
-  function renderAnalysis(data) {
-    lastAnalysis = data;
-    $('analysis-result').hidden = false;
+  function round1(val) {
+    return Math.round(val * 10) / 10;
+  }
 
+  function updateAnalysisSummaryUi() {
+    if (!lastAnalysis) return;
+    const data = lastAnalysis;
     const banner = $('spike-banner');
     banner.className = `alert-banner alert-${data.traffic_light}`;
     $('alert-message').textContent = data.alert_message;
@@ -301,10 +310,94 @@
 
     $('analysis-macros').textContent =
       `${data.grams} g · ${Math.round(data.calories)} kcal · Carbs ${data.carbs_g} g (netos ${data.net_carbs_g} g) · Fibra ${data.fiber_g} g · Prot ${data.protein_g} g · Grasas ${data.fat_g} g`;
+  }
 
-    $('analysis-ingredients').innerHTML = (data.ingredients || []).map((i) =>
-      `<div class="ingredient-row"><span>${escapeHtml(i.name)} (${i.grams} g)</span><span class="meal-meta">Carbs ${i.carbs_g} g · IG ${i.glycemic_index}</span></div>`
-    ).join('');
+  function recalculateFromIngredientGrams(idx, newGrams) {
+    if (!lastAnalysis || !baseAnalysisIngredients[idx]) return;
+    const base = baseAnalysisIngredients[idx];
+    const safeGrams = Math.max(0, Math.min(5000, Number.isFinite(newGrams) ? newGrams : 0));
+    const ratio = base.grams > 0 ? safeGrams / base.grams : 0;
+
+    const updated = {
+      ...base,
+      grams: round1(safeGrams),
+      carbs_g: round1(base.carbs_g * ratio),
+      fiber_g: round1(base.fiber_g * ratio),
+      protein_g: round1((base.protein_g || 0) * ratio),
+      fat_g: round1((base.fat_g || 0) * ratio),
+      calories: round1((base.calories || 0) * ratio),
+    };
+    lastAnalysis.ingredients[idx] = updated;
+
+    const rowMeta = $('analysis-ingredients').querySelector(`[data-ing-meta="${idx}"]`);
+    if (rowMeta) {
+      const kcalPart = updated.calories > 0 ? `${Math.round(updated.calories)} kcal · ` : '';
+      rowMeta.textContent = `${kcalPart}Carbs ${updated.carbs_g} g · IG ${updated.glycemic_index}`;
+    }
+
+    const ings = lastAnalysis.ingredients;
+    const sumGrams = round1(ings.reduce((acc, i) => acc + i.grams, 0));
+    const sumCarbs = round1(ings.reduce((acc, i) => acc + i.carbs_g, 0));
+    const sumFiber = round1(ings.reduce((acc, i) => acc + i.fiber_g, 0));
+    const hasMacroDetail = ings.some((i) => (i.calories || 0) > 0 || (i.protein_g || 0) > 0 || (i.fat_g || 0) > 0);
+    if (hasMacroDetail) {
+      lastAnalysis.protein_g = round1(ings.reduce((acc, i) => acc + (i.protein_g || 0), 0));
+      lastAnalysis.fat_g = round1(ings.reduce((acc, i) => acc + (i.fat_g || 0), 0));
+      lastAnalysis.calories = round1(ings.reduce((acc, i) => acc + (i.calories || 0), 0));
+    }
+    lastAnalysis.grams = Math.max(1, sumGrams);
+    lastAnalysis.carbs_g = sumCarbs;
+    lastAnalysis.fiber_g = sumFiber;
+    lastAnalysis.net_carbs_g = round1(Math.max(0, sumCarbs - sumFiber));
+
+    const totalNet = ings.reduce((acc, i) => acc + Math.max(0, i.carbs_g - i.fiber_g), 0);
+    lastAnalysis.glycemic_index = totalNet > 0
+      ? round1(ings.reduce((acc, i) => acc + Math.max(0, i.carbs_g - i.fiber_g) * i.glycemic_index, 0) / totalNet)
+      : 0;
+    lastAnalysis.glycemic_load = round1((lastAnalysis.net_carbs_g * lastAnalysis.glycemic_index) / 100);
+
+    if (lastAnalysis.glycemic_load >= 20 || lastAnalysis.net_carbs_g > currentMealCarbLimit || (lastAnalysis.glycemic_index >= 70 && lastAnalysis.net_carbs_g >= 15)) {
+      lastAnalysis.traffic_light = 'red';
+      lastAnalysis.alert_message = `Riesgo alto de pico (netos ${lastAnalysis.net_carbs_g} g, IG ${lastAnalysis.glycemic_index}, CG ${lastAnalysis.glycemic_load}).`;
+    } else if (lastAnalysis.glycemic_load >= 11 || lastAnalysis.net_carbs_g >= currentMealCarbLimit * 0.7) {
+      lastAnalysis.traffic_light = 'yellow';
+      lastAnalysis.alert_message = `Impacto glucémico moderado (netos ${lastAnalysis.net_carbs_g} g, IG ${lastAnalysis.glycemic_index}, CG ${lastAnalysis.glycemic_load}).`;
+    } else {
+      lastAnalysis.traffic_light = 'green';
+      lastAnalysis.alert_message = `Buena elección: impacto glucémico bajo (netos ${lastAnalysis.net_carbs_g} g, IG ${lastAnalysis.glycemic_index}, CG ${lastAnalysis.glycemic_load}).`;
+    }
+
+    updateAnalysisSummaryUi();
+  }
+
+  function renderAnalysis(data) {
+    lastAnalysis = {
+      ...data,
+      ingredients: (data.ingredients || []).map((i) => ({ ...i })),
+    };
+    baseAnalysisIngredients = (data.ingredients || []).map((i) => ({ ...i }));
+    $('analysis-result').hidden = false;
+    updateAnalysisSummaryUi();
+
+    const ings = lastAnalysis.ingredients;
+    if (!ings.length) {
+      $('analysis-ingredients').innerHTML = '';
+      return;
+    }
+    const hint = '<p class="ing-hint">Puedes ajustar los gramos de cada ingrediente si Gemini estimó de más o de menos:</p>';
+    $('analysis-ingredients').innerHTML = hint + ings.map((i, idx) => {
+      const kcalPart = i.calories > 0 ? `${Math.round(i.calories)} kcal · ` : '';
+      return `
+        <div class="ingredient-row">
+          <div class="ing-edit-wrap">
+            <span>${escapeHtml(i.name)}</span>
+            <input type="number" class="ing-grams-input" data-ing-idx="${idx}" value="${i.grams}" min="0" max="5000" step="5" aria-label="Gramos de ${escapeHtml(i.name)}" />
+            <span class="meal-meta">g</span>
+          </div>
+          <span class="meal-meta" data-ing-meta="${idx}">${kcalPart}Carbs ${i.carbs_g} g · IG ${i.glycemic_index}</span>
+        </div>
+      `;
+    }).join('');
   }
 
   async function analyzeText() {
@@ -591,6 +684,11 @@
     $('photo-input').addEventListener('change', analyzePhoto);
     $('save-analyzed-btn').addEventListener('click', saveAnalyzedMeal);
     $('edit-analyzed-btn').addEventListener('click', editAnalyzedMeal);
+    $('analysis-ingredients').addEventListener('input', (event) => {
+      const input = event.target.closest('.ing-grams-input');
+      if (!input) return;
+      recalculateFromIngredientGrams(Number(input.dataset.ingIdx), parseFloat(input.value));
+    });
     $('barcode-btn').addEventListener('click', lookupBarcode);
     $('meal-form').addEventListener('submit', handleManualSubmit);
 

@@ -17,6 +17,9 @@ class IngredientBreakdown(BaseModel):
     grams: float = Field(..., ge=0, le=5000)
     carbs_g: float = Field(..., ge=0, le=500)
     fiber_g: float = Field(default=0.0, ge=0, le=200)
+    protein_g: float = Field(default=0.0, ge=0, le=500)
+    fat_g: float = Field(default=0.0, ge=0, le=500)
+    calories: float = Field(default=0.0, ge=0, le=5000)
     glycemic_index: float = Field(default=50.0, ge=0, le=100)
 
 

@@ -568,3 +568,69 @@ def test_pdf_report_validates_date_range_and_isolates_users():
     pdf_text = _extract_pdf_text_streams(resp.content)
     assert "Comida privada de Eliezer" in pdf_text
     assert "Cena privada de Susana" not in pdf_text
+
+
+def test_gemini_reconciles_totals_from_ingredients_and_fixes_eu_fiber_convention():
+    """Verify dish grams, macros, kcal, weighted GI, and fiber<=carbs are deterministically reconciled."""
+    raw_gemini = {
+        "is_food": True,
+        "dish_name": "Bol de avena con chocolate 85%",
+        "grams": 999,  # Wrong total reported by LLM
+        "carbs_g": 10.0,  # Wrong total
+        "fiber_g": 1.0,
+        "protein_g": 2.0,
+        "fat_g": 1.0,
+        "calories": 999,  # Wrong calories
+        "glycemic_index": 70,  # Wrong GI
+        "advice": "Buen desayuno.",
+        "ingredients": [
+            {
+                "name": "Avena integral",
+                "grams": 30,
+                "carbs_g": 20.0,
+                "fiber_g": 3.0,
+                "protein_g": 4.0,
+                "fat_g": 2.0,
+                "calories": 108,
+                "glycemic_index": 40,
+            },
+            {
+                "name": "Yogur natural",
+                "grams": 125,
+                "carbs_g": 5.0,
+                "fiber_g": 0.0,
+                "protein_g": 5.0,
+                "fat_g": 4.0,
+                "calories": 76,
+                "glycemic_index": 20,
+            },
+            {
+                "name": "Chocolate negro 85%",
+                "grams": 10,
+                # EU-style bug: LLM gave net carbs (1.5) < fiber (2.0)
+                "carbs_g": 1.5,
+                "fiber_g": 2.0,
+                "protein_g": 1.0,
+                "fat_g": 4.5,
+                "calories": 55,
+                "glycemic_index": 25,
+            },
+        ],
+    }
+
+    result = _build_analysis_response(raw_gemini, remaining_daily_carbs_g=100.0, source="ai_text")
+    # Grams = 30 + 125 + 10 = 165
+    assert result.grams == 165.0
+    # Chocolate carbs fixed from 1.5 -> 3.5 (1.5 + 2.0) so fiber <= carbs
+    assert result.ingredients[2].carbs_g == 3.5
+    assert result.ingredients[2].fiber_g == 2.0
+    # Total carbs = 20 + 5 + 3.5 = 28.5, fiber = 5.0, net = 23.5
+    assert result.carbs_g == 28.5
+    assert result.fiber_g == 5.0
+    assert result.net_carbs_g == 23.5
+    # Protein = 10.0, Fat = 10.5, Calories = 108 + 76 + 55 = 239.0
+    assert result.protein_g == 10.0
+    assert result.fat_g == 10.5
+    assert result.calories == 239.0
+    # Weighted GI: (17*40 + 5*20 + 1.5*25) / 23.5 = 34.8
+    assert 34.0 <= result.glycemic_index <= 35.5
