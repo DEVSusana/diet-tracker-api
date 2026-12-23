@@ -634,3 +634,75 @@ def test_gemini_reconciles_totals_from_ingredients_and_fixes_eu_fiber_convention
     assert result.calories == 239.0
     # Weighted GI: (17*40 + 5*20 + 1.5*25) / 23.5 = 34.8
     assert 34.0 <= result.glycemic_index <= 35.5
+
+
+def test_patch_meal_weights_recalculates_macros_and_enforces_bola():
+    created = client.post(
+        "/api/v1/meals",
+        json={
+            "name": "Kebab casero de pollo",
+            "grams": 370,
+            "carbs_g": 45.0,
+            "fiber_g": 8.0,
+            "protein_g": 56.0,
+            "fat_g": 16.0,
+            "calories": 540,
+            "glycemic_index": 50,
+            "source": "ai_text",
+            "ingredients": [
+                {
+                    "name": "Pollo a la plancha",
+                    "grams": 250,
+                    "carbs_g": 0.0,
+                    "fiber_g": 0.0,
+                    "protein_g": 50.0,
+                    "fat_g": 10.0,
+                    "calories": 300,
+                    "glycemic_index": 0,
+                },
+                {
+                    "name": "Tortillas integrales",
+                    "grams": 120,
+                    "carbs_g": 45.0,
+                    "fiber_g": 8.0,
+                    "protein_g": 6.0,
+                    "fat_g": 6.0,
+                    "calories": 240,
+                    "glycemic_index": 50,
+                },
+            ],
+        },
+    ).json()
+
+    # User lowers chicken from 250g -> 125g (half) and keeps tortillas at 120g
+    patched = client.patch(
+        f"/api/v1/meals/{created['id']}",
+        json={"ingredient_grams": [125, 120]},
+    )
+    assert patched.status_code == 200
+    meal = patched.json()
+    assert meal["grams"] == 245.0
+    assert meal["protein_g"] == 31.0  # 25 + 6
+    assert meal["fat_g"] == 11.0      # 5 + 6
+    assert meal["calories"] == 390.0  # 150 + 240
+    assert meal["carbs_g"] == 45.0
+    assert meal["ingredients"][0]["grams"] == 125.0
+    assert meal["ingredients"][0]["calories"] == 150.0
+
+    # BOLA check: another user cannot patch someone else's meal
+    settings.invite_code = "PATCH-INV"
+    client.post(
+        "/api/v1/auth/register",
+        json={"username": "susana", "pin": "1111", "invite_code": "PATCH-INV"},
+    )
+    susana_meal = client.post(
+        "/api/v1/meals",
+        json={"name": "Cena", "grams": 200, "carbs_g": 20.0, "calories": 300},
+    ).json()
+    client.post("/api/v1/auth/logout")
+    client.post(
+        "/api/v1/auth/register",
+        json={"username": "other", "pin": "2222", "invite_code": "PATCH-INV"},
+    )
+    forbidden = client.patch(f"/api/v1/meals/{susana_meal['id']}", json={"grams": 100})
+    assert forbidden.status_code == 404

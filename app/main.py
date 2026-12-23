@@ -34,6 +34,7 @@ from app.models import (
     MealAnalyzeRequest,
     MealCreate,
     MealResponse,
+    MealWeightUpdate,
     UserGoals,
     UserLoginRequest,
     UserProfile,
@@ -420,6 +421,28 @@ def get_meals(
 ) -> list[MealResponse]:
     """List meals for the authenticated user on a given date (defaults to today)."""
     return repo.list_meals(current_user.id, target_date)
+
+
+@app.patch("/api/v1/meals/{meal_id}", response_model=MealResponse, tags=["meals"])
+def update_meal_weights(
+    meal_id: int,
+    payload: MealWeightUpdate,
+    current_user: UserProfile = Depends(get_current_user),
+    repo: MealRepository = Depends(get_meal_repository),
+) -> MealResponse:
+    """Adjust ingredient or total weights of a logged meal owned by the current user (OWASP API1)."""
+    try:
+        updated = repo.update_meal_weights(
+            current_user.id,
+            meal_id,
+            grams=payload.grams,
+            ingredient_grams=payload.ingredient_grams,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Meal not found")
+    return updated
 
 
 @app.delete("/api/v1/meals/{meal_id}", status_code=204, tags=["meals"])

@@ -52,6 +52,13 @@ class MealResponse(MealCreate):
     created_at: datetime
 
 
+class MealWeightUpdate(BaseModel):
+    """Update ingredient weights (or total grams) of an already logged meal."""
+
+    grams: Optional[float] = Field(default=None, gt=0, le=5000)
+    ingredient_grams: Optional[list[float]] = Field(default=None, max_length=50)
+
+
 class MealAnalyzeRequest(BaseModel):
     """Natural-language meal description sent by the user."""
 

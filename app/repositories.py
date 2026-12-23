@@ -58,6 +58,16 @@ class MealRepository(Protocol):
         """Delete a meal by ID only if owned by user_id (OWASP API1 BOLA)."""
         ...
 
+    def update_meal_weights(
+        self,
+        user_id: int,
+        meal_id: int,
+        grams: float | None = None,
+        ingredient_grams: list[float] | None = None,
+    ) -> MealResponse | None:
+        """Recalculate and persist a meal after editing ingredient or total weights (OWASP API1)."""
+        ...
+
     def get_daily_summary(self, user_id: int, target_date: date) -> DailySummary:
         """Aggregate daily totals for user_id against their personal goals."""
         ...

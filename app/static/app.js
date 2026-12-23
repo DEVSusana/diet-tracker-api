@@ -18,6 +18,17 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function formatIngredientMeta(i) {
+    const parts = [];
+    if ((i.calories || 0) > 0) parts.push(`${Math.round(i.calories)} kcal`);
+    parts.push(`Carbs ${i.carbs_g} g`);
+    if ((i.fiber_g || 0) > 0) parts.push(`Fibra ${i.fiber_g} g`);
+    if ((i.protein_g || 0) > 0) parts.push(`Prot ${i.protein_g} g`);
+    if ((i.fat_g || 0) > 0) parts.push(`Grasas ${i.fat_g} g`);
+    parts.push(`IG ${i.glycemic_index}`);
+    return parts.join(' · ');
+  }
+
   function escapeHtml(str) {
     return String(str).replace(/[&<>"']/g, (ch) => (
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
@@ -256,12 +267,36 @@
 
     list.innerHTML = meals.map((m) => {
       const mealLabel = MEAL_LABELS[m.traffic_light] || m.traffic_light;
-      const ingredientsHtml = (m.ingredients || []).length
-        ? `<div class="ingredients-list">${m.ingredients.map((i) => {
-            const kcalPart = i.calories > 0 ? `${Math.round(i.calories)} kcal · ` : '';
-            return `<div class="ingredient-row"><span>${escapeHtml(i.name)} (${i.grams} g)</span><span class="meal-meta">${kcalPart}Carbs ${i.carbs_g} g · IG ${i.glycemic_index}</span></div>`;
-          }).join('')}</div>`
-        : '';
+      const hasIngredients = (m.ingredients || []).length > 0;
+      const ingredientsHtml = hasIngredients
+        ? `<div class="ingredients-list" data-saved-meal-id="${m.id}">
+            <p class="ing-hint">Ajusta los gramos si algún peso estimado no coincide y guarda:</p>
+            ${m.ingredients.map((i, idx) => `
+              <div class="ingredient-row">
+                <div class="ing-edit-wrap">
+                  <span>${escapeHtml(i.name)}</span>
+                  <input type="number" inputmode="decimal" class="ing-grams-input saved-ing-input" data-meal-id="${m.id}" data-ing-idx="${idx}" value="${i.grams}" min="0" max="5000" step="1" aria-label="Gramos de ${escapeHtml(i.name)}" />
+                  <span class="meal-meta">g</span>
+                </div>
+                <span class="meal-meta">${formatIngredientMeta(i)}</span>
+              </div>
+            `).join('')}
+            <div class="saved-weight-actions">
+              <button type="button" class="btn btn-secondary save-weights-btn" data-meal-id="${m.id}" data-mode="ingredients">Guardar pesos</button>
+              <span class="helper-text m-0" data-weight-status="${m.id}"></span>
+            </div>
+          </div>`
+        : `<div class="ingredients-list" data-saved-meal-id="${m.id}">
+            <div class="ingredient-row">
+              <div class="ing-edit-wrap">
+                <span>Peso total del plato</span>
+                <input type="number" inputmode="decimal" class="ing-grams-input saved-total-input" data-meal-id="${m.id}" value="${m.grams}" min="1" max="5000" step="1" aria-label="Peso total en gramos" />
+                <span class="meal-meta">g</span>
+              </div>
+              <button type="button" class="btn btn-secondary save-weights-btn" data-meal-id="${m.id}" data-mode="total">Guardar peso</button>
+            </div>
+            <span class="helper-text m-0" data-weight-status="${m.id}"></span>
+          </div>`;
       const adviceHtml = m.advice ? `<div class="alert-advice">${escapeHtml(m.advice)}</div>` : '';
       return `
         <details class="meal-item">
@@ -269,7 +304,7 @@
             <div>
               <div class="meal-name">${escapeHtml(m.name)}</div>
               <div class="meal-meta">${m.grams} g · ${Math.round(m.calories)} kcal · Netos ${m.net_carbs_g} g · IG ${m.glycemic_index} · CG ${m.glycemic_load}</div>
-              <div class="meal-tap-hint">Pulsa para ver el detalle</div>
+              <div class="meal-tap-hint">Pulsa para ver el detalle o ajustar pesos</div>
             </div>
             <div class="meal-actions">
               <span class="status-pill status-${m.traffic_light}"><span class="status-dot"></span>${escapeHtml(mealLabel)}</span>
@@ -331,8 +366,7 @@
 
     const rowMeta = $('analysis-ingredients').querySelector(`[data-ing-meta="${idx}"]`);
     if (rowMeta) {
-      const kcalPart = updated.calories > 0 ? `${Math.round(updated.calories)} kcal · ` : '';
-      rowMeta.textContent = `${kcalPart}Carbs ${updated.carbs_g} g · IG ${updated.glycemic_index}`;
+      rowMeta.textContent = formatIngredientMeta(updated);
     }
 
     const ings = lastAnalysis.ingredients;
@@ -384,20 +418,17 @@
       $('analysis-ingredients').innerHTML = '';
       return;
     }
-    const hint = '<p class="ing-hint">Puedes ajustar los gramos de cada ingrediente si Gemini estimó de más o de menos:</p>';
-    $('analysis-ingredients').innerHTML = hint + ings.map((i, idx) => {
-      const kcalPart = i.calories > 0 ? `${Math.round(i.calories)} kcal · ` : '';
-      return `
+    const hint = '<p class="ing-hint">Esto es lo que estimó Gemini. Cambia el peso (g) de cualquier ingrediente para recalcular todo:</p>';
+    $('analysis-ingredients').innerHTML = hint + ings.map((i, idx) => `
         <div class="ingredient-row">
           <div class="ing-edit-wrap">
             <span>${escapeHtml(i.name)}</span>
-            <input type="number" class="ing-grams-input" data-ing-idx="${idx}" value="${i.grams}" min="0" max="5000" step="5" aria-label="Gramos de ${escapeHtml(i.name)}" />
+            <input type="number" inputmode="decimal" class="ing-grams-input" data-ing-idx="${idx}" value="${i.grams}" min="0" max="5000" step="1" aria-label="Gramos de ${escapeHtml(i.name)}" />
             <span class="meal-meta">g</span>
           </div>
-          <span class="meal-meta" data-ing-meta="${idx}">${kcalPart}Carbs ${i.carbs_g} g · IG ${i.glycemic_index}</span>
+          <span class="meal-meta" data-ing-meta="${idx}">${formatIngredientMeta(i)}</span>
         </div>
-      `;
-    }).join('');
+      `).join('');
   }
 
   async function analyzeText() {
@@ -693,12 +724,51 @@
     $('meal-form').addEventListener('submit', handleManualSubmit);
 
     $('meals-list').addEventListener('click', async (event) => {
-      const btn = event.target.closest('.delete-meal-btn');
-      if (!btn) return;
+      const delBtn = event.target.closest('.delete-meal-btn');
+      if (delBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        await fetch(`/api/v1/meals/${delBtn.dataset.mealId}`, { method: 'DELETE' });
+        refresh();
+        return;
+      }
+
+      const saveBtn = event.target.closest('.save-weights-btn');
+      if (!saveBtn) return;
       event.preventDefault();
       event.stopPropagation();
-      await fetch(`/api/v1/meals/${btn.dataset.mealId}`, { method: 'DELETE' });
-      refresh();
+      const mealId = saveBtn.dataset.mealId;
+      const mode = saveBtn.dataset.mode;
+      const container = $('meals-list').querySelector(`[data-saved-meal-id="${mealId}"]`);
+      const statusEl = container ? container.querySelector(`[data-weight-status="${mealId}"]`) : null;
+      if (!container) return;
+
+      let body = {};
+      if (mode === 'ingredients') {
+        const inputs = Array.from(container.querySelectorAll('.saved-ing-input'));
+        body = { ingredient_grams: inputs.map((el) => Math.max(0, parseFloat(el.value) || 0)) };
+      } else {
+        const totalInput = container.querySelector('.saved-total-input');
+        body = { grams: Math.max(1, parseFloat(totalInput ? totalInput.value : '1') || 1) };
+      }
+
+      saveBtn.disabled = true;
+      if (statusEl) statusEl.textContent = 'Recalculando...';
+      try {
+        const res = await fetch(`/api/v1/meals/${mealId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          if (statusEl) statusEl.textContent = err.detail || 'No se pudo actualizar.';
+          return;
+        }
+        await refresh();
+      } finally {
+        saveBtn.disabled = false;
+      }
     });
 
     if ('serviceWorker' in navigator) {

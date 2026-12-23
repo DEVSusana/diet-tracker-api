@@ -158,6 +158,112 @@ def _prepare_meal_record(
     return eaten, net_carbs, glycemic_load, light, created_at, alert_message, advice, ingredients_json
 
 
+def _recalculate_meal_from_weights(
+    existing: MealResponse,
+    meal_carb_limit_g: float,
+    grams: float | None = None,
+    ingredient_grams: list[float] | None = None,
+) -> tuple[float, float, float, float, float, float, float, float, float, str, str, str]:
+    """Scale macros and glycemic metrics proportionally when user edits ingredient or total weights."""
+    updated_ings = [i.model_copy() for i in existing.ingredients]
+    old_total_grams = existing.grams
+
+    if ingredient_grams is not None and updated_ings and len(ingredient_grams) == len(updated_ings):
+        new_ings: list[IngredientBreakdown] = []
+        for ing, new_g in zip(updated_ings, ingredient_grams):
+            safe_g = round(max(0.0, min(5000.0, float(new_g))), 1)
+            ratio = (safe_g / ing.grams) if ing.grams > 0 else 0.0
+            new_ings.append(
+                IngredientBreakdown(
+                    name=ing.name,
+                    grams=safe_g,
+                    carbs_g=round(ing.carbs_g * ratio, 1),
+                    fiber_g=round(ing.fiber_g * ratio, 1),
+                    protein_g=round(ing.protein_g * ratio, 1),
+                    fat_g=round(ing.fat_g * ratio, 1),
+                    calories=round(ing.calories * ratio, 1),
+                    glycemic_index=ing.glycemic_index,
+                )
+            )
+        updated_ings = new_ings
+        new_grams = max(1.0, round(sum(i.grams for i in updated_ings), 1))
+        new_carbs = round(sum(i.carbs_g for i in updated_ings), 1)
+        new_fiber = round(sum(i.fiber_g for i in updated_ings), 1)
+
+        has_full_macros = any(
+            (i.calories > 0 or i.protein_g > 0 or i.fat_g > 0) for i in existing.ingredients
+        )
+        if has_full_macros:
+            new_protein = round(sum(i.protein_g for i in updated_ings), 1)
+            new_fat = round(sum(i.fat_g for i in updated_ings), 1)
+            new_calories = round(sum(i.calories for i in updated_ings), 1)
+        else:
+            # Legacy meals saved before per-ingredient calories/protein/fat: scale by weight ratio
+            scale = (new_grams / old_total_grams) if old_total_grams > 0 else 1.0
+            new_protein = round(existing.protein_g * scale, 1)
+            new_fat = round(existing.fat_g * scale, 1)
+            new_calories = round(existing.calories * scale, 1)
+
+        total_net = sum(compute_net_carbs(i.carbs_g, i.fiber_g) for i in updated_ings)
+        if total_net > 0:
+            new_gi = round(
+                sum(compute_net_carbs(i.carbs_g, i.fiber_g) * i.glycemic_index for i in updated_ings) / total_net,
+                1,
+            )
+        else:
+            new_gi = 0.0
+    elif grams is not None:
+        new_grams = round(max(1.0, min(5000.0, float(grams))), 1)
+        scale = (new_grams / old_total_grams) if old_total_grams > 0 else 1.0
+        new_carbs = round(existing.carbs_g * scale, 1)
+        new_fiber = round(existing.fiber_g * scale, 1)
+        new_protein = round(existing.protein_g * scale, 1)
+        new_fat = round(existing.fat_g * scale, 1)
+        new_calories = round(existing.calories * scale, 1)
+        new_gi = existing.glycemic_index
+        updated_ings = [
+            IngredientBreakdown(
+                name=i.name,
+                grams=round(i.grams * scale, 1),
+                carbs_g=round(i.carbs_g * scale, 1),
+                fiber_g=round(i.fiber_g * scale, 1),
+                protein_g=round(i.protein_g * scale, 1),
+                fat_g=round(i.fat_g * scale, 1),
+                calories=round(i.calories * scale, 1),
+                glycemic_index=i.glycemic_index,
+            )
+            for i in updated_ings
+        ]
+    else:
+        raise ValueError("Provide grams or ingredient_grams matching existing ingredients")
+
+    net_carbs = compute_net_carbs(new_carbs, new_fiber)
+    glycemic_load = compute_glycemic_load(net_carbs, new_gi)
+    light, _, alert_msg = evaluate_spike_alert(
+        net_carbs_g=net_carbs,
+        glycemic_index=new_gi,
+        glycemic_load=glycemic_load,
+        meal_carb_limit_g=meal_carb_limit_g,
+        remaining_daily_carbs_g=9999.0,
+        high_gi_threshold=settings.high_gi_threshold,
+    )
+    ingredients_json = json.dumps([item.model_dump() for item in updated_ings], ensure_ascii=False)
+    return (
+        new_grams,
+        new_carbs,
+        new_fiber,
+        new_protein,
+        new_fat,
+        new_calories,
+        new_gi,
+        net_carbs,
+        glycemic_load,
+        light,
+        alert_msg,
+        ingredients_json,
+    )
+
+
 def _build_daily_summary(
     target_date: date,
     meals: list[MealResponse],
@@ -443,6 +549,44 @@ class SQLiteMealRepository:
             )
             return cursor.rowcount > 0
 
+    def update_meal_weights(
+        self,
+        user_id: int,
+        meal_id: int,
+        grams: float | None = None,
+        ingredient_grams: list[float] | None = None,
+    ) -> MealResponse | None:
+        goals = self._user_goals(user_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM meals WHERE id = ? AND user_id = ?",
+                (meal_id, user_id),
+            ).fetchone()
+            if row is None:
+                return None
+            existing = _row_to_meal(row, goals.meal_carb_limit_g)
+            recalc = _recalculate_meal_from_weights(
+                existing,
+                goals.meal_carb_limit_g,
+                grams=grams,
+                ingredient_grams=ingredient_grams,
+            )
+            conn.execute(
+                """
+                UPDATE meals SET
+                    grams = ?, carbs_g = ?, fiber_g = ?, protein_g = ?, fat_g = ?,
+                    calories = ?, glycemic_index = ?, net_carbs_g = ?, glycemic_load = ?,
+                    traffic_light = ?, alert_message = ?, ingredients_json = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (*recalc, meal_id, user_id),
+            )
+            updated = conn.execute(
+                "SELECT * FROM meals WHERE id = ? AND user_id = ?",
+                (meal_id, user_id),
+            ).fetchone()
+        return _row_to_meal(updated, goals.meal_carb_limit_g) if updated is not None else None
+
     def get_daily_summary(self, user_id: int, target_date: date) -> DailySummary:
         goals = self._user_goals(user_id)
         return _build_daily_summary(target_date, self.list_meals(user_id, target_date), goals)
@@ -705,6 +849,45 @@ class PostgresMealRepository:
                 deleted = cur.rowcount > 0
             conn.commit()
         return deleted
+
+    def update_meal_weights(
+        self,
+        user_id: int,
+        meal_id: int,
+        grams: float | None = None,
+        ingredient_grams: list[float] | None = None,
+    ) -> MealResponse | None:
+        goals = self._user_goals(user_id)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM meals WHERE id = %s AND user_id = %s",
+                    (meal_id, user_id),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                existing = _row_to_meal(row, goals.meal_carb_limit_g)
+                recalc = _recalculate_meal_from_weights(
+                    existing,
+                    goals.meal_carb_limit_g,
+                    grams=grams,
+                    ingredient_grams=ingredient_grams,
+                )
+                cur.execute(
+                    """
+                    UPDATE meals SET
+                        grams = %s, carbs_g = %s, fiber_g = %s, protein_g = %s, fat_g = %s,
+                        calories = %s, glycemic_index = %s, net_carbs_g = %s, glycemic_load = %s,
+                        traffic_light = %s, alert_message = %s, ingredients_json = %s
+                    WHERE id = %s AND user_id = %s
+                    RETURNING *
+                    """,
+                    (*recalc, meal_id, user_id),
+                )
+                updated = cur.fetchone()
+            conn.commit()
+        return _row_to_meal(updated, goals.meal_carb_limit_g) if updated is not None else None
 
     def get_daily_summary(self, user_id: int, target_date: date) -> DailySummary:
         goals = self._user_goals(user_id)
