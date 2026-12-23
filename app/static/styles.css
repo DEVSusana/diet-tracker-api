@@ -583,3 +583,20 @@ html, body {
   padding-top: 1rem;
   border-top: 1px solid var(--border);
 }
+
+.export-bar {
+  margin-top: 1rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
+}
+
+.export-controls {
+  align-items: center;
+}
+
+@media (max-width: 480px) {
+  .export-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

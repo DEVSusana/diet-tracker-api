@@ -48,11 +48,13 @@ from app.services.gemini_nutrition import (
     suggest_goals_from_profile,
 )
 from app.services.openfoodfacts import fetch_product_by_barcode
+from app.services.pdf_report import generate_diet_report_pdf
 
 STATIC_DIR = Path(__file__).parent / "static"
 BARCODE_PATTERN = re.compile(r"^\d{8,14}$")
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB upload cap (OWASP API4)
+MAX_REPORT_DAYS = 90  # Maximum PDF export span (OWASP API4)
 logger = logging.getLogger(__name__)
 
 
@@ -439,6 +441,53 @@ def daily_summary(
 ) -> DailySummary:
     """Return daily totals for the authenticated user against their personal goals."""
     return repo.get_daily_summary(current_user.id, target_date)
+
+
+@app.get("/api/v1/reports/pdf", tags=["reports"])
+def export_diet_report_pdf(
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
+    current_user: UserProfile = Depends(get_current_user),
+    repo: MealRepository = Depends(get_meal_repository),
+) -> Response:
+    """Export a clinical & LLM-friendly PDF report of the user's meals and nutritional breakdown."""
+    today = date.today()
+    resolved_end = end_date or start_date or today
+    resolved_start = start_date or resolved_end
+
+    if resolved_start > resolved_end:
+        raise HTTPException(
+            status_code=400,
+            detail="La fecha de inicio no puede ser posterior a la fecha de fin.",
+        )
+    if (resolved_end - resolved_start).days > MAX_REPORT_DAYS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El rango máximo para exportar en PDF es de {MAX_REPORT_DAYS} días.",
+        )
+
+    meals = repo.list_meals_range(current_user.id, resolved_start, resolved_end)
+    pdf_bytes = generate_diet_report_pdf(
+        user=current_user,
+        meals=meals,
+        start_date=resolved_start,
+        end_date=resolved_end,
+    )
+    safe_user = re.sub(r"[^a-zA-Z0-9_-]", "", current_user.username) or "usuario"
+    date_part = (
+        resolved_start.isoformat()
+        if resolved_start == resolved_end
+        else f"{resolved_start.isoformat()}_a_{resolved_end.isoformat()}"
+    )
+    filename = f"dieta-{safe_user}-{date_part}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.get("/api/v1/barcode/{barcode}", response_model=BarcodeProduct, tags=["integrations"])

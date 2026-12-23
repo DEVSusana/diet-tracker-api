@@ -118,6 +118,83 @@
     return $('target-date').value || todayIso();
   }
 
+  function shiftIsoDate(isoDate, deltaDays) {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+    const yy = dt.getUTCFullYear();
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getUTCDate()).padStart(2, '0');
+    return `${yy}-${mm}-${dd}`;
+  }
+
+  function updateExportRangeVisibility() {
+    const isCustom = $('export-range').value === 'custom';
+    $('export-custom-dates').hidden = !isCustom;
+    if (isCustom) {
+      const end = selectedDate();
+      if (!$('export-end-date').value) $('export-end-date').value = end;
+      if (!$('export-start-date').value) $('export-start-date').value = shiftIsoDate(end, -6);
+    }
+  }
+
+  function resolveExportDates() {
+    const mode = $('export-range').value;
+    const anchor = selectedDate();
+    if (mode === 'day') return { start: anchor, end: anchor };
+    if (mode === '7d') return { start: shiftIsoDate(anchor, -6), end: anchor };
+    if (mode === '14d') return { start: shiftIsoDate(anchor, -13), end: anchor };
+    if (mode === '30d') return { start: shiftIsoDate(anchor, -29), end: anchor };
+    return {
+      start: $('export-start-date').value || shiftIsoDate(anchor, -6),
+      end: $('export-end-date').value || anchor,
+    };
+  }
+
+  async function handleExportPdf() {
+    const status = $('export-status');
+    const btn = $('export-pdf-btn');
+    const { start, end } = resolveExportDates();
+    if (start > end) {
+      status.textContent = 'La fecha "Desde" no puede ser posterior a "Hasta".';
+      return;
+    }
+
+    btn.disabled = true;
+    status.textContent = 'Generando informe PDF...';
+    try {
+      const url = `/api/v1/reports/pdf?start_date=${encodeURIComponent(start)}&end_date=${encodeURIComponent(end)}`;
+      const res = await fetch(url);
+      if (res.status === 401) {
+        showPinGate('Introduce tu PIN para descargar tu informe.');
+        return;
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        status.textContent = err.detail || 'No se pudo generar el PDF.';
+        return;
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const match = disposition.match(/filename="([^"]+)"/);
+      const filename = match ? match[1] : `dieta-${start}_a_${end}.pdf`;
+
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+
+      status.textContent = `PDF descargado (${start === end ? start : `${start} a ${end}`}).`;
+    } catch (_err) {
+      status.textContent = 'Error de conexión al generar el PDF.';
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   async function refresh() {
     const target = encodeURIComponent(selectedDate());
     const [sumRes, mealsRes] = await Promise.all([
@@ -508,6 +585,8 @@
     $('suggest-goals-btn').addEventListener('click', handleSuggestGoals);
     $('goals-form').addEventListener('submit', handleSaveGoals);
     $('target-date').addEventListener('change', refresh);
+    $('export-range').addEventListener('change', updateExportRangeVisibility);
+    $('export-pdf-btn').addEventListener('click', handleExportPdf);
     $('analyze-btn').addEventListener('click', analyzeText);
     $('photo-input').addEventListener('change', analyzePhoto);
     $('save-analyzed-btn').addEventListener('click', saveAnalyzedMeal);

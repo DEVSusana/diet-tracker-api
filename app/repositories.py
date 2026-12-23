@@ -45,6 +45,15 @@ class MealRepository(Protocol):
         """Return all meals logged by user_id on target_date, newest first."""
         ...
 
+    def list_meals_range(
+        self,
+        user_id: int,
+        start_date: date,
+        end_date: date,
+    ) -> list[MealResponse]:
+        """Return all meals logged by user_id between start_date and end_date inclusive, oldest first."""
+        ...
+
     def delete_meal(self, user_id: int, meal_id: int) -> bool:
         """Delete a meal by ID only if owned by user_id (OWASP API1 BOLA)."""
         ...

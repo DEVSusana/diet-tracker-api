@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     """Runtime settings for the prediabetes diet tracker API."""
 
     app_name: str = "diet-tracker-api"
-    app_version: str = "0.9.0"
+    app_version: str = "0.10.0"
     database_path: str = Field(default_factory=_default_sqlite_path)
     database_url: str = ""
     daily_carb_limit_g: float = 115.0

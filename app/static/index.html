@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.8.0" />
-  <script src="/static/app.js?v=0.8.0" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=0.10.0" />
+  <script src="/static/app.js?v=0.10.0" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -177,9 +177,38 @@
 
     <section class="card" aria-label="Historial de hoy">
       <p class="section-label">Historial</p>
-      <h2 class="card-title mb-xs">Comidas registradas hoy</h2>
+      <h2 class="card-title mb-xs">Comidas registradas</h2>
       <div id="meals-list" class="meal-list">
         <p class="helper-text">Sin registros todavía.</p>
+      </div>
+
+      <div class="export-bar">
+        <p class="section-label">Exportar informe · Médico / LLM</p>
+        <div class="inline-row export-controls">
+          <select id="export-range" class="input" aria-label="Periodo del informe PDF">
+            <option value="day">Día seleccionado</option>
+            <option value="7d" selected>Últimos 7 días</option>
+            <option value="14d">Últimos 14 días</option>
+            <option value="30d">Últimos 30 días</option>
+            <option value="custom">Rango personalizado</option>
+          </select>
+          <button id="export-pdf-btn" type="button" class="btn btn-secondary">
+            Descargar PDF
+          </button>
+        </div>
+        <div id="export-custom-dates" class="form-grid mt-sm" hidden>
+          <div>
+            <label class="field-label" for="export-start-date">Desde</label>
+            <input id="export-start-date" class="input" type="date" />
+          </div>
+          <div>
+            <label class="field-label" for="export-end-date">Hasta</label>
+            <input id="export-end-date" class="input" type="date" />
+          </div>
+        </div>
+        <p id="export-status" class="helper-text">
+          Incluye totales diarios, calorías, macros, glucemia, desglose de ingredientes y consejos.
+        </p>
       </div>
     </section>
 

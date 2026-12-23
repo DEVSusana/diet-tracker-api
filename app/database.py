@@ -417,6 +417,24 @@ class SQLiteMealRepository:
             ).fetchall()
         return [_row_to_meal(r, goals.meal_carb_limit_g) for r in rows]
 
+    def list_meals_range(
+        self,
+        user_id: int,
+        start_date: date,
+        end_date: date,
+    ) -> list[MealResponse]:
+        goals = self._user_goals(user_id)
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM meals
+                WHERE user_id = ? AND eaten_date >= ? AND eaten_date <= ?
+                ORDER BY eaten_date ASC, id ASC
+                """,
+                (user_id, start_date.isoformat(), end_date.isoformat()),
+            ).fetchall()
+        return [_row_to_meal(r, goals.meal_carb_limit_g) for r in rows]
+
     def delete_meal(self, user_id: int, meal_id: int) -> bool:
         with self._connect() as conn:
             cursor = conn.execute(
@@ -653,6 +671,26 @@ class PostgresMealRepository:
                 cur.execute(
                     "SELECT * FROM meals WHERE user_id = %s AND eaten_date = %s ORDER BY id DESC",
                     (user_id, target_date.isoformat()),
+                )
+                rows = cur.fetchall()
+        return [_row_to_meal(r, goals.meal_carb_limit_g) for r in rows]
+
+    def list_meals_range(
+        self,
+        user_id: int,
+        start_date: date,
+        end_date: date,
+    ) -> list[MealResponse]:
+        goals = self._user_goals(user_id)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT * FROM meals
+                    WHERE user_id = %s AND eaten_date >= %s AND eaten_date <= %s
+                    ORDER BY eaten_date ASC, id ASC
+                    """,
+                    (user_id, start_date.isoformat(), end_date.isoformat()),
                 )
                 rows = cur.fetchall()
         return [_row_to_meal(r, goals.meal_carb_limit_g) for r in rows]

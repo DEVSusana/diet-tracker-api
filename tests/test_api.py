@@ -445,3 +445,126 @@ def test_gemini_502_does_not_leak_internal_exception_details():
         )
     assert resp.status_code == 502
     assert "secret-internal-host" not in resp.json()["detail"]
+
+
+def _extract_pdf_text_streams(pdf_bytes: bytes) -> str:
+    """Decompress FlateDecode streams in a generated PDF to inspect rendered text."""
+    import re
+    import zlib
+
+    chunks: list[str] = []
+    for match in re.finditer(rb"stream\n(.*?)\nendstream", pdf_bytes, flags=re.DOTALL):
+        decompressed = zlib.decompress(match.group(1))
+        chunks.append(decompressed.decode("cp1252", errors="ignore"))
+    return "\n".join(chunks)
+
+
+def test_pdf_report_export_includes_meals_ingredients_and_spanish_accents():
+    client.post(
+        "/api/v1/meals",
+        json={
+            "name": "3 tortillas de trigo 100% integrales",
+            "grams": 180,
+            "carbs_g": 84.0,
+            "fiber_g": 12.0,
+            "protein_g": 15.0,
+            "fat_g": 12.0,
+            "calories": 510,
+            "glycemic_index": 58,
+            "source": "ai_text",
+            "eaten_date": "2026-12-22",
+            "alert_message": "Supera el límite de hidratos por comida.",
+            "advice": "Prueba con 1 tortilla integral y añade proteína y verdura.",
+            "ingredients": [
+                {
+                    "name": "Tortilla de trigo integral (3 uds)",
+                    "grams": 180,
+                    "carbs_g": 84.0,
+                    "fiber_g": 12.0,
+                    "glycemic_index": 58,
+                }
+            ],
+        },
+    )
+    client.post(
+        "/api/v1/meals",
+        json={
+            "name": "Salmón a la plancha con brócoli",
+            "grams": 280,
+            "carbs_g": 9.0,
+            "fiber_g": 4.0,
+            "protein_g": 34.0,
+            "fat_g": 16.0,
+            "calories": 340,
+            "glycemic_index": 25,
+            "source": "ai_photo",
+            "eaten_date": "2026-12-21",
+        },
+    )
+
+    resp = client.get("/api/v1/reports/pdf?start_date=2026-12-21&end_date=2026-12-22")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/pdf"
+    assert resp.headers["cache-control"] == "no-store"
+    assert "dieta-local-2026-12-21_a_2026-12-22.pdf" in resp.headers["content-disposition"]
+    assert resp.content.startswith(b"%PDF-1.4\n")
+    assert resp.content.rstrip().endswith(b"%%EOF")
+
+    pdf_text = _extract_pdf_text_streams(resp.content)
+    assert "Informe Nutricional y de Glucemia" in pdf_text
+    assert "3 tortillas de trigo 100% integrales" in pdf_text
+    assert "Tortilla de trigo integral" in pdf_text
+    assert "180 g" in pdf_text
+    assert "Salmón a la plancha con brócoli" in pdf_text
+    assert "Prueba con 1 tortilla integral" in pdf_text
+    assert "Página 1 de" in pdf_text
+
+
+def test_pdf_report_validates_date_range_and_isolates_users():
+    bad_order = client.get("/api/v1/reports/pdf?start_date=2026-12-22&end_date=2026-12-20")
+    assert bad_order.status_code == 400
+
+    too_wide = client.get("/api/v1/reports/pdf?start_date=2026-01-01&end_date=2026-12-31")
+    assert too_wide.status_code == 400
+
+    # Multi-user isolation (OWASP API1 BOLA)
+    settings.invite_code = "PDF-INVITE"
+    assert client.get("/api/v1/reports/pdf").status_code == 401
+
+    client.post(
+        "/api/v1/auth/register",
+        json={"username": "susana", "pin": "1111", "invite_code": "PDF-INVITE"},
+    )
+    client.post(
+        "/api/v1/meals",
+        json={
+            "name": "Cena privada de Susana",
+            "grams": 200,
+            "carbs_g": 20.0,
+            "calories": 280,
+            "eaten_date": "2026-12-22",
+        },
+    )
+    client.post("/api/v1/auth/logout")
+
+    client.post(
+        "/api/v1/auth/register",
+        json={"username": "eliezer", "pin": "2222", "invite_code": "PDF-INVITE"},
+    )
+    client.post(
+        "/api/v1/meals",
+        json={
+            "name": "Comida privada de Eliezer",
+            "grams": 220,
+            "carbs_g": 30.0,
+            "calories": 350,
+            "eaten_date": "2026-12-22",
+        },
+    )
+
+    resp = client.get("/api/v1/reports/pdf?start_date=2026-12-22&end_date=2026-12-22")
+    assert resp.status_code == 200
+    assert "dieta-eliezer-2026-12-22.pdf" in resp.headers["content-disposition"]
+    pdf_text = _extract_pdf_text_streams(resp.content)
+    assert "Comida privada de Eliezer" in pdf_text
+    assert "Cena privada de Susana" not in pdf_text
